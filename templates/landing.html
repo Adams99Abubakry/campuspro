@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>QuadTally | Campus commerce and weekly settlements</title>
-  <meta name="description" content="Shop on campus, track vendor earnings, and settle sales every Friday with QuadTally.">
+  <meta name="description" content="Shop campus vendors, scan to pay in naira, and find every receipt in QuadTally.">
   <link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}">
 </head>
-<body class="public">
+<body class="public landing">
 <header class="public-header wrap">
   {% include '_brand.html' %}
   <nav aria-label="Main navigation"><a href="#about">About</a><a href="#how">How it works</a><a href="#roles">Explore roles</a></nav>
@@ -15,52 +15,43 @@
 <main class="wrap">
   <section class="hero" aria-labelledby="hero-title">
     <div class="hero-copy">
-      <p class="eyebrow"><span></span> Campus commerce</p>
-      <h1 id="hero-title">The campus marketplace that settles every Friday.</h1>
-      <p>Students pay campus vendors in naira. Vendors see what they’ve earned. Institutions review, approve, and reconcile each weekly payout in one place.</p>
-      <div class="hero-actions"><a class="button" href="{{ url_for('login') }}">Explore the live demo <span aria-hidden="true">↗</span></a><a class="text-link" href="#how">See how it works ↓</a></div>
+      <p class="eyebrow"><span></span> Your campus marketplace</p>
+      <h1 id="hero-title">Campus life.<br><em>Tap into it.</em></h1>
+      <p>Grab lunch, print an assignment, or pick up supplies. Scan your vendor’s QR code, pay in naira, and find your receipt in QuadTally.</p>
+      <div class="hero-actions"><a class="button" href="{{ url_for('login',demo='student') }}">Try the student demo <span aria-hidden="true">↗</span></a><a class="text-link" href="#how">How it works ↓</a></div>
     </div>
     <div class="hero-visual">
       <img src="{{ url_for('static',filename='campus.jpg') }}" alt="University campus buildings and a green lawn" width="1200" height="800" fetchpriority="high">
       <div class="hero-card">
-        <span class="eyebrow">Example weekly settlement</span>
-        <div><span>Vendor payout</span><strong>₦85,000</strong></div>
-        <div><span>Institution commission</span><strong>₦15,000</strong></div>
+        <span class="hero-check" aria-hidden="true">✓</span>
+        <div class="hero-receipt"><strong>Payment confirmed</strong><span>Campus Kitchen</span></div>
+        <strong class="hero-amount">₦3,500</strong>
       </div>
     </div>
   </section>
   <section class="public-section about" id="about" aria-labelledby="about-title">
     <div>
       <p class="eyebrow">About QuadTally</p>
-      <h2 id="about-title">Built for campus commerce</h2>
+      <h2 id="about-title">From lunch breaks to late lectures</h2>
       <p>Buying lunch, printing coursework, and picking up a notebook are part of everyday campus life. QuadTally gives students one place to buy from campus businesses and keep their payment receipts.</p>
-      <p>Vendors can follow each week’s sales and see how much they stand to earn. Institution finance teams use the same transaction records to review commission, approve withdrawals, and reconcile payouts.</p>
+      <p>Vendors can accept payments with a QR code and track their sales during the week. Institutions manage Friday settlements and reporting from their own workspace.</p>
     </div>
     <dl class="about-facts">
       <div><dt>For students</dt><dd>A marketplace and payment history in naira.</dd></div>
-      <div><dt>For vendors</dt><dd>A weekly wallet with gross sales, estimated commission, and net earnings.</dd></div>
-      <div><dt>For institutions</dt><dd>Configurable commission, approval controls, and downloadable settlement reports.</dd></div>
+      <div><dt>For vendors</dt><dd>A payment QR code and a wallet with weekly sales and earnings.</dd></div>
+      <div><dt>For institutions</dt><dd>Settlement approvals and downloadable reports.</dd></div>
     </dl>
   </section>
   <section class="public-section rhythm" id="how" aria-labelledby="how-title">
     <div>
       <p class="eyebrow">How it works</p>
-      <h2 id="how-title">From campus purchase to Friday payout</h2>
-      <p>Every payment contributes its full value to the vendor’s gross sales. QuadTally applies the institution’s commission when it calculates the weekly settlement.</p>
-      <article class="worked-example">
-        <h3>Example at 15% commission</h3>
-        <dl>
-          <div><dt>Weekly gross sales</dt><dd>₦100,000</dd></div>
-          <div><dt>Institution commission</dt><dd>₦15,000</dd></div>
-          <div><dt>Vendor net payout</dt><dd>₦85,000</dd></div>
-        </dl>
-      </article>
+      <h2 id="how-title">Scan. Pay. Get your receipt.</h2>
+      <p>At the counter, ask the vendor to show their QuadTally payment code. You can also browse and pay from the marketplace.</p>
     </div>
     <ol class="settlement-steps">
-      <li><div><h3>Buy from a campus vendor</h3><p>Choose an item or pay a vendor directly. A successful payment creates a receipt and adds the gross amount to the vendor’s open week.</p></div></li>
-      <li><div><h3>Track sales during the week</h3><p>Vendors can see their gross sales and estimated net earnings. Finance teams can review sales by vendor and walk through the underlying transactions.</p></div></li>
-      <li><div><h3>Review the Friday statement</h3><p>After the Friday cutoff, the statement shows eligible sales, the institution’s commission rate, and the vendor’s net amount. An administrator approves or rejects it.</p></div></li>
-      <li><div><h3>Request and reconcile the payout</h3><p>Vendors can request an approved withdrawal on a Friday. Confirmation records the vendor payout and institution commission, and the completed statement stays in history.</p></div></li>
+      <li><div><h3>Scan the vendor’s code</h3><p>Use your phone camera to open checkout for that vendor. Sign in as a student if prompted.</p></div></li>
+      <li><div><h3>Check the amount and pay</h3><p>Review the vendor name, enter the price in naira, and confirm the payment.</p></div></li>
+      <li><div><h3>Find your receipt</h3><p>Open Receipts in the student marketplace for the vendor, amount and payment reference.</p></div></li>
     </ol>
   </section>
   <section class="public-section" id="roles">
@@ -68,8 +59,8 @@
     <div class="role-grid">
       {% for role, title, symbol, description in [
         ('student','Student','▤','Browse the campus marketplace, make a demo payment, and find your receipts.'),
-        ('vendor','Vendor','▥','Track gross sales and estimated earnings, then request your approved Friday payout.'),
-        ('admin','Institution','▦','Monitor vendor sales, set commission, approve payouts, and export reports.')] %}
+        ('vendor','Vendor','▥','Display a QR code, track sales, and request your approved Friday payout.'),
+        ('admin','Institution','▦','Monitor vendor sales, approve payouts, and export settlement reports.')] %}
       <article class="role-card">
         <span class="role-icon" aria-hidden="true">{{ symbol }}</span>
         <h3>{{ title }}</h3><p>{{ description }}</p>

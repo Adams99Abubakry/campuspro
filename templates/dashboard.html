@@ -13,7 +13,7 @@
     {% if role == 'admin' %}
       <a href="#accumulation">Settlements</a><a href="#reports">Reports</a><a href="#settings">Settings</a>
     {% elif role == 'vendor' %}
-      <a href="#wallet">Wallet</a><a href="#history">Settlement history</a>
+      <a href="#payment-qr">Payment QR</a><a href="#wallet">Wallet</a><a href="#history">Settlement history</a>
     {% else %}
       <a href="#marketplace">Marketplace</a><a href="#receipts">Receipts</a>
     {% endif %}
@@ -173,7 +173,18 @@
 
   {% elif role == 'vendor' %}
     {% for row in rows %}
-      <h2>{{ row.vendor.name }}</h2>
+      <section class="panel qr-panel" id="payment-qr">
+        <div>
+          <p class="eyebrow">Accept a payment</p>
+          <h2>{{ row.vendor.name }} payment QR</h2>
+          <p>Show this code to a student. They can scan it with their phone camera, enter the amount, and review the vendor before paying.</p>
+          <a class="button secondary" href="{{ vendor_payment_link }}">Open checkout link</a>
+        </div>
+        <figure>
+          <img src="{{ url_for('vendor_payment_qr') }}" width="220" height="220" alt="Scan to pay {{ row.vendor.name }}">
+          <figcaption>{{ row.vendor.name }}</figcaption>
+        </figure>
+      </section>
       {{ metrics([('Current week gross sales',current_wallet.gross|money),('Estimated institution commission',current_wallet.commission|money),
                   ('Estimated net earnings',current_wallet.net|money),
                   ('Total withdrawn',history.get(row.vendor.id,[])|selectattr('status','equalto','Completed')|sum(attribute='net')|money)]) }}
@@ -205,7 +216,7 @@
 
   {% else %}
     <section class="panel" id="marketplace">
-      <div class="section-head"><div><h2>Shop campus vendors</h2><p>Choose an item to make a simulated payment.</p></div></div>
+      <div class="section-head"><div><h2>Shop campus vendors</h2><p>Scan a vendor’s QR code with your phone camera or choose an item below.</p></div></div>
       <div class="catalog">
       {% for product_id, vendor, name, description, price in catalog %}
         <article class="product">

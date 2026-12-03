@@ -8,6 +8,7 @@ from contextlib import contextmanager
 
 import click
 import psycopg
+import qrcode
 from psycopg.rows import dict_row
 from datetime import date, datetime, time, timedelta
 from hashlib import sha256
@@ -317,12 +318,42 @@ def login():
         password = request.form.get('password', '')
         account = db().execute('SELECT * FROM accounts WHERE email=?', (email,)).fetchone()
         if account and len(password) <= 256 and check_password_hash(account['password_hash'], password):
+            checkout_vendor = session.get('checkout_vendor')
             session.clear()
             session['account'] = account['id']
+            if checkout_vendor and account['role'] == 'student':
+                return redirect(url_for('scan_checkout', vendor=checkout_vendor))
             return redirect(url_for('dashboard'))
         flash('The email or password is incorrect.', 'error')
     return render_template('login.html', demo_accounts=demo_accounts,
                            selected_demo=selected_demo, demo_password=DEMO_PASSWORD)
+
+
+def payment_link(vendor):
+    scheme = 'https' if os.getenv('VERCEL') == '1' else request.scheme
+    return url_for('scan_checkout', vendor=vendor, _external=True, _scheme=scheme)
+
+
+@app.get('/vendor/payment-qr.png')
+def vendor_payment_qr():
+    if not g.account or g.account['role'] != 'vendor':
+        abort(403)
+    image = qrcode.make(payment_link(vendor_id()), box_size=8, border=4)
+    buffer = io.BytesIO()
+    image.save(buffer, format='PNG')
+    return Response(buffer.getvalue(), mimetype='image/png', headers={'Cache-Control': 'private, no-store'})
+
+
+@app.get('/pay/<int:vendor>')
+def scan_checkout(vendor):
+    recipient = db().execute('SELECT id,name,category FROM vendors WHERE id=?', (vendor,)).fetchone()
+    if not recipient:
+        abort(404)
+    if not g.account or g.account['role'] != 'student':
+        session['checkout_vendor'] = vendor
+        return redirect(url_for('login', demo='student'))
+    session.pop('checkout_vendor', None)
+    return render_template('checkout.html', vendor=recipient, payment_key=secrets.token_hex(16))
 
 
 @app.post('/logout')
@@ -434,21 +465,22 @@ def complete(settlement, at):
 
 
 @app.post('/action')
-def action():
+@app.post('/pay/<int:checkout_vendor>', endpoint='submit_scan_payment')
+def action(checkout_vendor=None):
     if not g.account:
         abort(403)
     role = g.account['role']
-    operation = request.form.get('operation')
+    operation = 'pay' if checkout_vendor is not None else request.form.get('operation')
     period = selected_period(now(), request.form.get('period'))
     try:
         with write_transaction() as connection:
             at = now()
             if operation == 'pay' and role == 'student':
-                product_id = request.form.get('product', type=int)
+                product_id = None if checkout_vendor is not None else request.form.get('product', type=int)
                 if product_id is None:
                     amount = amount_in_minor_units(request.form.get('amount', ''), 100_000_000_00)
-                    vendor = request.form.get('vendor', type=int)
-                    description = 'Vendor payment'
+                    vendor = checkout_vendor if checkout_vendor is not None else request.form.get('vendor', type=int)
+                    description = 'QR payment' if checkout_vendor is not None else 'Vendor payment'
                 else:
                     product = next((item for item in CATALOG if item[0] == product_id), None)
                     if product is None:
@@ -525,6 +557,10 @@ def action():
         flash('This ledger entry already exists.', 'error')
     except ValueError as error:
         flash(str(error), 'error')
+        if checkout_vendor is not None:
+            return redirect(url_for('scan_checkout', vendor=checkout_vendor))
+    if checkout_vendor is not None:
+        return redirect(url_for('dashboard', _anchor='receipts'))
     return redirect(url_for('dashboard', period=period))
 
 
@@ -601,6 +637,7 @@ def dashboard():
                            history=history, payments=payments, friday=at.weekday() == 4,
                            can_generate=eligible_to_generate(period, at), vendor_id=vendor_id(),
                            comparison=comparison, payment_key=secrets.token_hex(16), catalog=CATALOG,
+                           vendor_payment_link=payment_link(vendor_id()) if role == 'vendor' else None,
                            current_wallet=next(row for row in values_for(open_period)
                                                if row['vendor']['id'] == vendor_id())
                            if role == 'vendor' else None)

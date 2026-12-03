@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Pay {{ vendor.name }} | QuadTally</title>
+  <link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}">
+</head>
+<body class="public">
+<header class="public-header wrap">
+  {% include '_brand.html' %}
+  <a class="button secondary" href="{{ url_for('dashboard') }}">Marketplace</a>
+</header>
+<main class="wrap checkout-layout">
+  <section class="panel checkout-panel">
+    <p class="eyebrow">QR checkout</p>
+    <h1>Pay {{ vendor.name }}</h1>
+    <p>{{ vendor.category }}</p>
+    {% for category,message in get_flashed_messages(with_categories=true) %}<p class="notice {{ category }}" role="alert">{{ message }}</p>{% endfor %}
+    <form class="login-form" method="post" action="{{ url_for('submit_scan_payment', checkout_vendor=vendor.id) }}">
+      <input type="hidden" name="csrf" value="{{ session.csrf }}">
+      <input type="hidden" name="payment_key" value="{{ payment_key }}">
+      <label>Amount (₦) <input type="number" name="amount" inputmode="decimal" min="0.01" max="100000000" step="0.01" placeholder="0.00" required></label>
+      <button>Confirm demo payment</button>
+    </form>
+    <p class="checkout-note">This demo payment uses simulated funds.</p>
+  </section>
+</main>
+</body>
+</html>
