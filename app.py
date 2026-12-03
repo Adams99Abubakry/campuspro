@@ -43,17 +43,21 @@ DEMO_ACCOUNTS = (
     ('vendor@demo.campuspro.app', 'Campus Kitchen', 'vendor', 1),
     ('admin@demo.campuspro.app', 'Campus Finance', 'admin', None),
 )
-CATALOG = (
-    (1, 1, 'Jollof rice and chicken', 'Fresh lunch from Campus Kitchen', 350000),
-    (2, 1, 'Classic breakfast wrap', 'Egg, vegetables, and a soft tortilla', 220000),
-    (3, 2, 'Assignment print bundle', 'Twenty black-and-white A4 pages', 150000),
-    (4, 3, 'Campus study notebook', 'A ruled notebook for lectures and study', 280000),
-)
+MAX_PAYMENT = 100_000_000_00
 
-SCHEMA = """
+CATALOG_SCHEMA = """
+CREATE TABLE IF NOT EXISTS catalog_items (
+    id TEXT PRIMARY KEY, vendor INTEGER NOT NULL REFERENCES vendors(id),
+    name TEXT NOT NULL, description TEXT NOT NULL, price BIGINT NOT NULL CHECK(price>0),
+    active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))
+)
+"""
+
+SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS vendors (
     id INTEGER PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL
 );
+{CATALOG_SCHEMA};
 CREATE TABLE IF NOT EXISTS accounts (
     id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
     role TEXT NOT NULL CHECK(role IN ('student','vendor','admin')),
@@ -144,11 +148,13 @@ def db():
             if g.blob_etag is None:
                 g.db.executescript(SCHEMA)
                 try:
-                    seed_demo_accounts(sample_data=True)
+                    seed_demo_accounts()
                 except SnapshotConflict:
                     g.blob_etag = g.blob_store.load(g.db)
                     if g.blob_etag is None:
                         raise
+            # Older snapshots gain the catalog table when a vendor publishes an item.
+            g.db.execute(CATALOG_SCHEMA)
         else:
             Path(app.config['DATABASE']).parent.mkdir(parents=True, exist_ok=True)
             g.db = sqlite3.connect(app.config['DATABASE'], timeout=10)
@@ -228,7 +234,8 @@ def split(gross, rate):
 def values_for(period):
     data = db().execute("""
         SELECT s.*, r.created AS reversed FROM sales s
-        LEFT JOIN reversals r USING(ref) WHERE s.period=? ORDER BY paid, ref
+        LEFT JOIN reversals r USING(ref)
+        WHERE s.period=? AND SUBSTR(s.ref, 1, 10) <> 'CP-SAMPLE-' ORDER BY paid, ref
         """, (period,)).fetchall()
     settlements = {row['vendor']: row for row in db().execute(
         'SELECT * FROM settlements WHERE period=?', (period,))}
@@ -386,34 +393,19 @@ def create_account(email, name, role, vendor, password):
 
 
 @app.cli.command('demo-accounts')
-@click.option('--sample-data', is_flag=True, help='Create example sales for the open period once.')
-def demo_accounts_command(sample_data):
-    """Create three demo accounts and optionally add example sales."""
-    seed_demo_accounts(sample_data)
+def demo_accounts_command():
+    """Create the three sign-in accounts without preloaded transactions."""
+    seed_demo_accounts()
     click.echo('Demo accounts ready.')
 
 
-def seed_demo_accounts(sample_data):
+def seed_demo_accounts():
     with write_transaction() as connection:
         for email, name, role, vendor in DEMO_ACCOUNTS:
             if connection.execute('SELECT 1 FROM accounts WHERE email=?', (email,)).fetchone():
                 continue
             connection.execute('INSERT INTO accounts(email,name,role,vendor,password_hash) VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING',
                                (email, name, role, vendor, generate_password_hash(DEMO_PASSWORD)))
-        if sample_data:
-            at = now()
-            period = current_period(at)
-            ensure_period(period)
-            student_id = connection.execute('SELECT id FROM accounts WHERE email=?',
-                                            (DEMO_ACCOUNTS[0][0],)).fetchone()['id']
-            examples = [(1, 3_800_000), (2, 2_450_000), (3, 1_275_000), (1, 620_000)]
-            for index, (vendor, amount) in enumerate(examples, 1):
-                ref = f'CP-SAMPLE-{index:02}'
-                result = connection.execute('INSERT INTO sales VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING',
-                                            (ref, vendor, DEMO_ACCOUNTS[0][1], amount, at.isoformat(), period))
-                if result.rowcount:
-                    connection.execute('INSERT INTO purchases VALUES (?,?,?)',
-                                       (ref, student_id, 'Sample campus payment'))
 
 
 def eligible_to_generate(period, at):
@@ -476,22 +468,24 @@ def action(checkout_vendor=None):
         with write_transaction() as connection:
             at = now()
             if operation == 'pay' and role == 'student':
-                product_id = None if checkout_vendor is not None else request.form.get('product', type=int)
+                product_id = None if checkout_vendor is not None else request.form.get('product')
                 if product_id is None:
-                    amount = amount_in_minor_units(request.form.get('amount', ''), 100_000_000_00)
+                    amount = amount_in_minor_units(request.form.get('amount', ''), MAX_PAYMENT)
                     vendor = checkout_vendor if checkout_vendor is not None else request.form.get('vendor', type=int)
                     description = 'QR payment' if checkout_vendor is not None else 'Vendor payment'
                 else:
-                    product = next((item for item in CATALOG if item[0] == product_id), None)
-                    if product is None:
-                        abort(400)
-                    _, vendor, description, _, amount = product
+                    product = connection.execute(
+                        'SELECT vendor,name,price FROM catalog_items WHERE id=? AND active=1', (product_id,)
+                    ).fetchone()
+                    if not product:
+                        raise ValueError('This item is no longer available.')
+                    vendor, description, amount = product['vendor'], product['name'], product['price']
                 if not amount or not connection.execute('SELECT id FROM vendors WHERE id=?', (vendor,)).fetchone():
                     raise ValueError('Select a vendor and enter a positive amount.')
                 period = current_period(at)
                 ensure_period(period)
                 payment_key = request.form.get('payment_key', '')
-                if len(payment_key) not in (32, 34):
+                if len(payment_key) not in (32, 34, 48):
                     raise ValueError('Reload the payment form and try again.')
                 ref = 'CP-' + sha256(f"{session['csrf']}:{payment_key}".encode()).hexdigest()[:24].upper()
                 connection.execute('INSERT INTO sales VALUES (?,?,?,?,?,?)',
@@ -499,6 +493,25 @@ def action(checkout_vendor=None):
                 connection.execute('INSERT INTO purchases VALUES (?,?,?)',
                                    (ref, g.account['id'], description))
                 flash(f'Payment recorded. Reference {ref}.')
+            elif operation == 'publish_item' and role == 'vendor':
+                name = request.form.get('name', '').strip()
+                description = request.form.get('description', '').strip()
+                price = amount_in_minor_units(request.form.get('price', ''), MAX_PAYMENT)
+                if not name or len(name) > 80 or len(description) > 200 or not price:
+                    raise ValueError('Enter an item name, a positive price, and a description of up to 200 characters.')
+                connection.execute(
+                    'INSERT INTO catalog_items(id,vendor,name,description,price) VALUES (?,?,?,?,?)',
+                    (secrets.token_hex(8), vendor_id(), name, description, price),
+                )
+                flash('Item published in the student marketplace.')
+            elif operation == 'unlist_item' and role == 'vendor':
+                result = connection.execute(
+                    'UPDATE catalog_items SET active=0 WHERE id=? AND vendor=? AND active=1',
+                    (request.form.get('product'), vendor_id()),
+                )
+                if not result.rowcount:
+                    abort(404)
+                flash('Item removed from the student marketplace.')
             elif operation == 'settings' and role == 'admin':
                 open_period = current_period(at)
                 rate = amount_in_minor_units(request.form.get('rate', ''), 10000)
@@ -519,7 +532,7 @@ def action(checkout_vendor=None):
                 sale = connection.execute("""
                     SELECT s.* FROM sales s LEFT JOIN settlements t
                     ON s.vendor=t.vendor AND s.period=t.period
-                    WHERE s.ref=? AND t.id IS NULL
+                    WHERE s.ref=? AND SUBSTR(s.ref, 1, 10) <> 'CP-SAMPLE-' AND t.id IS NULL
                     """, (request.form.get('ref'),)).fetchone()
                 if not sale:
                     raise ValueError('This payment cannot be reversed after its statement is generated.')
@@ -561,6 +574,8 @@ def action(checkout_vendor=None):
             return redirect(url_for('scan_checkout', vendor=checkout_vendor))
     if checkout_vendor is not None:
         return redirect(url_for('dashboard', _anchor='receipts'))
+    if operation in {'publish_item', 'unlist_item'}:
+        return redirect(url_for('dashboard', _anchor='catalog'))
     return redirect(url_for('dashboard', period=period))
 
 
@@ -616,7 +631,8 @@ def dashboard():
         payments = db().execute("""
             SELECT s.*,v.name,p.description,r.created AS reversed FROM purchases p
             JOIN sales s USING(ref) JOIN vendors v ON s.vendor=v.id
-            LEFT JOIN reversals r USING(ref) WHERE p.account=? ORDER BY paid DESC
+            LEFT JOIN reversals r USING(ref)
+            WHERE p.account=? AND SUBSTR(s.ref, 1, 10) <> 'CP-SAMPLE-' ORDER BY paid DESC
             """, (g.account['id'],)).fetchall()
         rows = []
     close = db().execute('SELECT close FROM periods WHERE friday=?', (open_period,)).fetchone()
@@ -624,19 +640,31 @@ def dashboard():
         close = db().execute('SELECT close FROM settings').fetchone()
     comparison = []
     if role == 'admin':
-        recorded = db().execute('SELECT DISTINCT period FROM sales ORDER BY period DESC').fetchall()
+        recorded = db().execute(
+            "SELECT DISTINCT period FROM sales WHERE SUBSTR(ref, 1, 10) <> 'CP-SAMPLE-' ORDER BY period DESC"
+        ).fetchall()
         for item in recorded:
             comparison_period = item['period']
             period_rows = values_for(comparison_period)
             comparison.append((comparison_period, *(sum(row[key] for row in period_rows)
                                                        for key in ('gross', 'commission', 'net'))))
+    catalog = []
+    if role == 'vendor':
+        catalog = db().execute(
+            'SELECT * FROM catalog_items WHERE vendor=? AND active=1 ORDER BY name,id', (vendor_id(),)
+        ).fetchall()
+    elif role == 'student':
+        catalog = db().execute("""
+            SELECT item.*, v.name AS vendor_name FROM catalog_items item
+            JOIN vendors v ON item.vendor=v.id WHERE item.active=1 ORDER BY v.name,item.name,item.id
+            """).fetchall()
     return render_template('dashboard.html', role=role, actor=actor(), rows=rows, totals=totals,
                            period=period, open_period=open_period, close=close['close'],
                            rates=db().execute('SELECT * FROM rates ORDER BY id DESC').fetchall(),
                            active_rate=rate_for(open_period), statuses=statuses, vendors=all_vendors,
                            history=history, payments=payments, friday=at.weekday() == 4,
                            can_generate=eligible_to_generate(period, at), vendor_id=vendor_id(),
-                           comparison=comparison, payment_key=secrets.token_hex(16), catalog=CATALOG,
+                           comparison=comparison, payment_key=secrets.token_hex(16), catalog=catalog,
                            vendor_payment_link=payment_link(vendor_id()) if role == 'vendor' else None,
                            current_wallet=next(row for row in values_for(open_period)
                                                if row['vendor']['id'] == vendor_id())
@@ -687,7 +715,7 @@ def initialize_database():
                     if statement.strip():
                         connection.execute(statement)
         if os.getenv('CAMPUSPRO_DEMO') == '1':
-            seed_demo_accounts(sample_data=True)
+            seed_demo_accounts()
 
 
 if not app.config['BLOB_TOKEN'] or app.config['DATABASE_URL']:

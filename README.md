@@ -8,7 +8,7 @@ QuadTally is a campus marketplace with a student checkout, vendor wallet, and in
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-flask --app app demo-accounts --sample-data
+flask --app app demo-accounts
 gunicorn --bind 127.0.0.1:3000 app:app
 ```
 
@@ -32,7 +32,7 @@ For an installation with private data, connect a persistent PostgreSQL database 
 | --- | --- |
 | `DATABASE_URL` | PostgreSQL connection string from the database provider. `POSTGRES_URL` is also supported. |
 | `CAMPUSPRO_SECRET` | A stable random secret for signing session cookies. Generate one with `python -c 'import secrets; print(secrets.token_hex(32))'`. |
-| `CAMPUSPRO_DEMO` | Set to `1` for a demo deployment with shared sample accounts and transactions. Leave unset for private accounts. |
+| `CAMPUSPRO_DEMO` | Set to `1` for a demo deployment with shared sign-in accounts without preloaded transactions. Leave unset for private accounts. |
 
 For a small demo, connect a dedicated **private** Vercel Blob store, set `CAMPUSPRO_DEMO=1`, and leave the PostgreSQL URL unset. Vercel supplies `BLOB_READ_WRITE_TOKEN`. The demo stores up to 4 MiB of SQLite data and rejects concurrent writes based on superseded snapshots.
 

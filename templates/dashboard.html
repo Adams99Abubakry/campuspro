@@ -13,7 +13,7 @@
     {% if role == 'admin' %}
       <a href="#accumulation">Settlements</a><a href="#reports">Reports</a><a href="#settings">Settings</a>
     {% elif role == 'vendor' %}
-      <a href="#payment-qr">Payment QR</a><a href="#wallet">Wallet</a><a href="#history">Settlement history</a>
+      <a href="#payment-qr">Payment QR</a><a href="#catalog">Items</a><a href="#wallet">Wallet</a><a href="#history">Settlement history</a>
     {% else %}
       <a href="#marketplace">Marketplace</a><a href="#receipts">Receipts</a>
     {% endif %}
@@ -185,6 +185,35 @@
           <figcaption>{{ row.vendor.name }}</figcaption>
         </figure>
       </section>
+      <section class="panel" id="catalog">
+        <h2>Your marketplace items</h2>
+        <p>Publish an item with its price so students can buy it from the marketplace.</p>
+        <form class="filters" method="post" action="{{ url_for('action') }}">
+          <input type="hidden" name="csrf" value="{{ session.csrf }}">
+          <input type="hidden" name="operation" value="publish_item">
+          <label>Item name <input name="name" maxlength="80" required></label>
+          <label>Description <input name="description" maxlength="200"></label>
+          <label>Price (₦) <input name="price" type="number" inputmode="decimal" min="0.01" max="100000000" step="0.01" required></label>
+          <button>Publish item</button>
+        </form>
+        {% if catalog %}
+        <div class="scroll"><table>
+          <thead><tr><th>Item</th><th>Price</th><th>Action</th></tr></thead>
+          <tbody>
+          {% for item in catalog %}
+            <tr><td>{{ item.name }}</td><td>{{ item.price|money }}</td><td>
+              <form class="inline" method="post" action="{{ url_for('action') }}">
+                <input type="hidden" name="csrf" value="{{ session.csrf }}">
+                <input type="hidden" name="operation" value="unlist_item">
+                <input type="hidden" name="product" value="{{ item.id }}">
+                <button class="secondary">Unlist</button>
+              </form>
+            </td></tr>
+          {% endfor %}
+          </tbody>
+        </table></div>
+        {% else %}<p>No items published yet.</p>{% endif %}
+      </section>
       {{ metrics([('Current week gross sales',current_wallet.gross|money),('Estimated institution commission',current_wallet.commission|money),
                   ('Estimated net earnings',current_wallet.net|money),
                   ('Total withdrawn',history.get(row.vendor.id,[])|selectattr('status','equalto','Completed')|sum(attribute='net')|money)]) }}
@@ -216,26 +245,26 @@
 
   {% else %}
     <section class="panel" id="marketplace">
-      <div class="section-head"><div><h2>Shop campus vendors</h2><p>Scan a vendor’s QR code with your phone camera or choose an item below.</p></div></div>
+      <div class="section-head"><div><h2>Shop campus vendors</h2><p>Scan a vendor’s QR code with your phone camera, pay a vendor directly, or buy an item they’ve listed.</p></div></div>
       <div class="catalog">
-      {% for product_id, vendor, name, description, price in catalog %}
+      {% for item in catalog %}
         <article class="product">
-          <span class="eyebrow">{{ vendors[vendor - 1].name }}</span>
-          <h3>{{ name }}</h3><p>{{ description }}</p>
+          <span class="eyebrow">{{ item.vendor_name }}</span>
+          <h3>{{ item.name }}</h3>{% if item.description %}<p>{{ item.description }}</p>{% endif %}
           <form method="post" action="{{ url_for('action') }}">
             <input type="hidden" name="csrf" value="{{ session.csrf }}">
             <input type="hidden" name="operation" value="pay">
-            <input type="hidden" name="payment_key" value="{{ payment_key }}{{ '%02x' % product_id }}">
-            <input type="hidden" name="product" value="{{ product_id }}">
-            <strong>{{ price|money }}</strong><button>Buy</button>
+            <input type="hidden" name="payment_key" value="{{ payment_key }}{{ item.id }}">
+            <input type="hidden" name="product" value="{{ item.id }}">
+            <strong>{{ item.price|money }}</strong><button>Buy</button>
           </form>
         </article>
-      {% endfor %}
+      {% else %}<p>No vendor listings yet.</p>{% endfor %}
       </div>
     </section>
     <section class="panel">
       <h2>Pay a vendor directly</h2>
-      <p>Signed in for this demo as {{ actor }}.</p>
+      <p>Choose a vendor and enter the amount to pay.</p>
       <form class="filters" method="post" action="{{ url_for('action') }}">
         <input type="hidden" name="csrf" value="{{ session.csrf }}">
         <input type="hidden" name="operation" value="pay">

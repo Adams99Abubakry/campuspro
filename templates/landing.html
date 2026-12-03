@@ -55,7 +55,7 @@
     </ol>
   </section>
   <section class="public-section" id="roles">
-    <div class="section-head"><div><p class="eyebrow">Try QuadTally</p><h2>Choose your workspace</h2></div><p>Explore with a demo account and sample transactions.</p></div>
+    <div class="section-head"><div><p class="eyebrow">Try QuadTally</p><h2>Choose your workspace</h2></div><p>Choose a demo account to explore each workspace.</p></div>
     <div class="role-grid">
       {% for role, title, symbol, description in [
         ('student','Student','▤','Browse the campus marketplace, make a demo payment, and find your receipts.'),
@@ -70,7 +70,7 @@
     </div>
   </section>
   <section class="public-section demo-banner" aria-labelledby="demo-title">
-    <div><h2 id="demo-title">Try a purchase or explore a settlement</h2><p>The demo includes sample sales and simulated payments.</p></div>
+    <div><h2 id="demo-title">Try a purchase or explore a settlement</h2><p>Demo payments use simulated funds.</p></div>
     <a class="button" href="{{ url_for('login') }}">Choose a demo account <span aria-hidden="true">→</span></a>
   </section>
 </main>
