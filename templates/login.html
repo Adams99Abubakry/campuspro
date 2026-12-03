@@ -21,14 +21,14 @@
       <input type="hidden" name="csrf" value="{{ session.csrf }}">
       <label>Email address <input name="email" type="email" required maxlength="254" autocomplete="username" value="{{ request.form.get('email', selected_demo[0] if selected_demo else '') }}"></label>
       <label>Password <input name="password" type="password" required maxlength="256" autocomplete="current-password" value="{{ demo_password if selected_demo and request.method == 'GET' else '' }}"></label>
-      <button>Sign in <span aria-hidden="true">↗</span></button>
+      <button>Sign in <span aria-hidden="true">→</span></button>
     </form>
     {% if demo_accounts %}
     <div class="demo-accounts">
       <h3>Demo accounts</h3><p>Choose a role to fill in its sign-in details. Demo payments and payouts are simulated.</p>
       {% for email,name,role,vendor in demo_accounts %}
       <a class="demo-choice {{ 'chosen' if selected_demo and selected_demo[2] == role else '' }}" href="{{ url_for('login',demo=role) }}">
-        <span><strong>{{ 'Institution administrator' if role == 'admin' else role|title }}</strong><small>{{ email }}</small></span><span aria-hidden="true">↗</span>
+        <span><strong>{{ 'Institution administrator' if role == 'admin' else role|title }}</strong><small>{{ email }}</small></span><span aria-hidden="true">→</span>
       </a>
       {% endfor %}
       <p>Demo password <code>{{ demo_password }}</code></p>

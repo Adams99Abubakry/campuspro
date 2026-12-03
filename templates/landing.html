@@ -10,7 +10,7 @@
 <header class="public-header wrap">
   {% include '_brand.html' %}
   <nav aria-label="Main navigation"><a href="#about">About</a><a href="#how">How it works</a><a href="#roles">Explore roles</a></nav>
-  <a class="button secondary" href="{{ url_for('dashboard') if g.account else url_for('login') }}">{{ 'Dashboard' if g.account else 'Sign in' }} <span aria-hidden="true">↗</span></a>
+  <a class="button secondary" href="{{ url_for('dashboard') if g.account else url_for('login') }}">{{ 'Dashboard' if g.account else 'Sign in' }} <span aria-hidden="true">→</span></a>
 </header>
 <main class="wrap">
   <section class="hero" aria-labelledby="hero-title">
@@ -18,10 +18,10 @@
       <p class="eyebrow"><span></span> Your campus marketplace</p>
       <h1 id="hero-title">Campus life.<br><em>Tap into it.</em></h1>
       <p>Grab lunch, print an assignment, or pick up supplies. Scan your vendor’s QR code, pay in naira, and find your receipt in QuadTally.</p>
-      <div class="hero-actions"><a class="button" href="{{ url_for('login',demo='student') }}">Try the student demo <span aria-hidden="true">↗</span></a><a class="text-link" href="#how">How it works ↓</a></div>
+      <div class="hero-actions"><a class="button" href="{{ url_for('login',demo='student') }}">Try the student demo <span aria-hidden="true">→</span></a><a class="text-link" href="#how">How it works ↓</a></div>
     </div>
     <div class="hero-visual">
-      <img src="{{ url_for('static',filename='campus.jpg') }}" alt="University campus buildings and a green lawn" width="1200" height="800" fetchpriority="high">
+      <img src="{{ url_for('static',filename='campus.jpg') }}" alt="University graduates tossing their caps outdoors" width="1200" height="800" fetchpriority="high">
       <div class="hero-card">
         <span class="hero-check" aria-hidden="true">✓</span>
         <div class="hero-receipt"><strong>Payment confirmed</strong><span>Campus Kitchen</span></div>
@@ -64,14 +64,14 @@
       <article class="role-card">
         <span class="role-icon" aria-hidden="true">{{ symbol }}</span>
         <h3>{{ title }}</h3><p>{{ description }}</p>
-        <a class="text-link" href="{{ url_for('login',demo=role) }}">Try as {{ 'an administrator' if role == 'admin' else 'a ' ~ role }} <span aria-hidden="true">↗</span></a>
+        <a class="text-link" href="{{ url_for('login',demo=role) }}">Try as {{ 'an administrator' if role == 'admin' else 'a ' ~ role }} <span aria-hidden="true">→</span></a>
       </article>
       {% endfor %}
     </div>
   </section>
   <section class="public-section demo-banner" aria-labelledby="demo-title">
     <div><h2 id="demo-title">Try a purchase or explore a settlement</h2><p>The demo includes sample sales and simulated payments.</p></div>
-    <a class="button" href="{{ url_for('login') }}">Choose a demo account <span aria-hidden="true">↗</span></a>
+    <a class="button" href="{{ url_for('login') }}">Choose a demo account <span aria-hidden="true">→</span></a>
   </section>
 </main>
 <footer class="public-footer wrap">
