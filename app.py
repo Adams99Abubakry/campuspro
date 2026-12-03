@@ -18,17 +18,20 @@ from zoneinfo import ZoneInfo
 from flask import Flask, Response, abort, flash, g, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from blob_database import BlobDatabase, BlobUnavailable, SnapshotConflict
+
 from reportlab.lib.pagesizes import landscape, A4
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
 
 app = Flask(__name__, instance_relative_config=True)
 app.config.update(DATABASE=os.getenv("CAMPUSPRO_DB", str(Path(app.instance_path) / "campuspro.sqlite")),
+                  BLOB_TOKEN=os.getenv("BLOB_READ_WRITE_TOKEN") if os.getenv("CAMPUSPRO_DEMO") == "1" else None,
                   DATABASE_URL=os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL"),
                   SECRET_KEY=os.getenv("CAMPUSPRO_SECRET") or secrets.token_hex(32))
 if os.getenv('VERCEL') == '1' and not os.getenv('CAMPUSPRO_SECRET'):
     raise RuntimeError('Set CAMPUSPRO_SECRET for stable serverless sessions.')
-if os.getenv('VERCEL') == '1' and not app.config['DATABASE_URL']:
-    raise RuntimeError('Connect a PostgreSQL database and set DATABASE_URL.')
+if os.getenv('VERCEL') == '1' and not (app.config['DATABASE_URL'] or app.config['BLOB_TOKEN']):
+    raise RuntimeError('Configure durable PostgreSQL storage or a private demo store.')
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax',
                   SESSION_COOKIE_SECURE=os.getenv('CAMPUSPRO_SECURE_COOKIE') == '1' or os.getenv('VERCEL') == '1')
 LAGOS = ZoneInfo("Africa/Lagos")
@@ -131,6 +134,20 @@ def db():
     if 'db' not in g:
         if app.config['DATABASE_URL']:
             g.db = PostgresConnection(app.config['DATABASE_URL'])
+        elif app.config['BLOB_TOKEN']:
+            g.db = sqlite3.connect(':memory:')
+            g.db.row_factory = sqlite3.Row
+            g.blob_store = BlobDatabase(app.config['BLOB_TOKEN'])
+            g.blob_etag = g.blob_store.load(g.db)
+            g.db.execute('PRAGMA foreign_keys=ON')
+            if g.blob_etag is None:
+                g.db.executescript(SCHEMA)
+                try:
+                    seed_demo_accounts(sample_data=True)
+                except SnapshotConflict:
+                    g.blob_etag = g.blob_store.load(g.db)
+                    if g.blob_etag is None:
+                        raise
         else:
             Path(app.config['DATABASE']).parent.mkdir(parents=True, exist_ok=True)
             g.db = sqlite3.connect(app.config['DATABASE'], timeout=10)
@@ -148,9 +165,23 @@ def write_transaction():
             connection.execute('SELECT pg_advisory_xact_lock(71634201)')
             yield connection
     else:
+        prior_changes = connection.total_changes
         with connection:
             connection.execute('BEGIN IMMEDIATE')
             yield connection
+        if 'blob_store' in g and connection.total_changes != prior_changes:
+            g.blob_etag = g.blob_store.save(connection, g.blob_etag)
+
+
+@app.errorhandler(SnapshotConflict)
+def snapshot_conflict(error):
+    return 'Another request updated the demo records. Reload the page and retry.', 409
+
+
+@app.errorhandler(BlobUnavailable)
+def storage_unavailable(error):
+    app.logger.warning('%s', error)
+    return 'The demo database is temporarily unavailable. Please retry shortly.', 503
 
 
 @app.teardown_appcontext
@@ -622,4 +653,5 @@ def initialize_database():
             seed_demo_accounts(sample_data=True)
 
 
-initialize_database()
+if not app.config['BLOB_TOKEN'] or app.config['DATABASE_URL']:
+    initialize_database()
