@@ -4,8 +4,11 @@ import io
 import os
 import secrets
 import sqlite3
+from contextlib import contextmanager
 
 import click
+import psycopg
+from psycopg.rows import dict_row
 from datetime import date, datetime, time, timedelta
 from hashlib import sha256
 from decimal import Decimal, InvalidOperation
@@ -19,11 +22,15 @@ from reportlab.lib.pagesizes import landscape, A4
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
 
 app = Flask(__name__, instance_relative_config=True)
-Path(app.instance_path).mkdir(exist_ok=True)
 app.config.update(DATABASE=os.getenv("CAMPUSPRO_DB", str(Path(app.instance_path) / "campuspro.sqlite")),
+                  DATABASE_URL=os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL"),
                   SECRET_KEY=os.getenv("CAMPUSPRO_SECRET") or secrets.token_hex(32))
+if os.getenv('VERCEL') == '1' and not os.getenv('CAMPUSPRO_SECRET'):
+    raise RuntimeError('Set CAMPUSPRO_SECRET for stable serverless sessions.')
+if os.getenv('VERCEL') == '1' and not app.config['DATABASE_URL']:
+    raise RuntimeError('Connect a PostgreSQL database and set DATABASE_URL.')
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax',
-                  SESSION_COOKIE_SECURE=os.getenv('CAMPUSPRO_SECURE_COOKIE') == '1')
+                  SESSION_COOKIE_SECURE=os.getenv('CAMPUSPRO_SECURE_COOKIE') == '1' or os.getenv('VERCEL') == '1')
 LAGOS = ZoneInfo("Africa/Lagos")
 
 DEMO_PASSWORD = 'CampusDemo26!'
@@ -49,10 +56,6 @@ CREATE TABLE IF NOT EXISTS accounts (
     vendor INTEGER REFERENCES vendors(id), password_hash TEXT NOT NULL,
     CHECK ((role = 'vendor' AND vendor IS NOT NULL) OR (role <> 'vendor' AND vendor IS NULL))
 );
-CREATE TABLE IF NOT EXISTS purchases (
-    ref TEXT PRIMARY KEY REFERENCES sales(ref), account INTEGER NOT NULL REFERENCES accounts(id),
-    description TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS settings (
     id INTEGER PRIMARY KEY CHECK(id=1), close TEXT NOT NULL
 );
@@ -65,8 +68,12 @@ CREATE TABLE IF NOT EXISTS rates (
 );
 CREATE TABLE IF NOT EXISTS sales (
     ref TEXT PRIMARY KEY, vendor INTEGER NOT NULL REFERENCES vendors(id),
-    student TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount>0),
+    student TEXT NOT NULL, amount BIGINT NOT NULL CHECK(amount>0),
     paid TEXT NOT NULL, period TEXT NOT NULL REFERENCES periods(friday)
+);
+CREATE TABLE IF NOT EXISTS purchases (
+    ref TEXT PRIMARY KEY REFERENCES sales(ref), account INTEGER NOT NULL REFERENCES accounts(id),
+    description TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS reversals (
     ref TEXT PRIMARY KEY REFERENCES sales(ref), created TEXT NOT NULL,
@@ -74,8 +81,8 @@ CREATE TABLE IF NOT EXISTS reversals (
 );
 CREATE TABLE IF NOT EXISTS settlements (
     id INTEGER PRIMARY KEY, vendor INTEGER NOT NULL REFERENCES vendors(id),
-    period TEXT NOT NULL REFERENCES periods(friday), gross INTEGER NOT NULL,
-    rate INTEGER NOT NULL, commission INTEGER NOT NULL, net INTEGER NOT NULL,
+    period TEXT NOT NULL REFERENCES periods(friday), gross BIGINT NOT NULL,
+    rate INTEGER NOT NULL, commission BIGINT NOT NULL, net BIGINT NOT NULL,
     status TEXT NOT NULL, created TEXT NOT NULL, reviewed_by TEXT, reviewed_at TEXT,
     UNIQUE(vendor,period)
 );
@@ -84,31 +91,66 @@ CREATE TABLE IF NOT EXISTS settlement_sales (
 );
 CREATE TABLE IF NOT EXISTS withdrawals (
     settlement INTEGER PRIMARY KEY REFERENCES settlements(id),
-    amount INTEGER NOT NULL, requested TEXT NOT NULL
+    amount BIGINT NOT NULL, requested TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS payouts (
     settlement INTEGER PRIMARY KEY REFERENCES withdrawals(settlement),
-    amount INTEGER NOT NULL, confirmed TEXT NOT NULL
+    amount BIGINT NOT NULL, confirmed TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS allocations (
     settlement INTEGER PRIMARY KEY REFERENCES payouts(settlement),
-    amount INTEGER NOT NULL, allocated TEXT NOT NULL
+    amount BIGINT NOT NULL, allocated TEXT NOT NULL
 );
-INSERT OR IGNORE INTO settings VALUES (1, '12:00');
-INSERT OR IGNORE INTO rates VALUES (1,'0001-01-01',1500,'System','0001-01-01');
-INSERT OR IGNORE INTO vendors VALUES
+INSERT INTO settings VALUES (1, '12:00') ON CONFLICT DO NOTHING;
+INSERT INTO rates VALUES (1,'0001-01-01',1500,'System','0001-01-01') ON CONFLICT DO NOTHING;
+INSERT INTO vendors VALUES
     (1,'Campus Kitchen','Food & Drinks'),
     (2,'Print Hub','Printing & Supplies'),
-    (3,'Book Nook','Books');
+    (3,'Book Nook','Books') ON CONFLICT DO NOTHING;
 """
+
+
+class PostgresConnection:
+    def __init__(self, url):
+        self.connection = psycopg.connect(
+            url, autocommit=True, row_factory=dict_row, prepare_threshold=None, connect_timeout=5
+        )
+
+    def execute(self, sql, params=()):
+        return self.connection.execute(sql.replace('?', '%s'), params)
+
+    def executemany(self, sql, params):
+        with self.connection.cursor() as cursor:
+            cursor.executemany(sql.replace('?', '%s'), params)
+
+    def close(self):
+        self.connection.close()
 
 
 def db():
     if 'db' not in g:
-        g.db = sqlite3.connect(app.config['DATABASE'], timeout=10)
-        g.db.row_factory = sqlite3.Row
-        g.db.execute('PRAGMA foreign_keys=ON')
+        if app.config['DATABASE_URL']:
+            g.db = PostgresConnection(app.config['DATABASE_URL'])
+        else:
+            Path(app.config['DATABASE']).parent.mkdir(parents=True, exist_ok=True)
+            g.db = sqlite3.connect(app.config['DATABASE'], timeout=10)
+            g.db.row_factory = sqlite3.Row
+            g.db.execute('PRAGMA foreign_keys=ON')
     return g.db
+
+
+@contextmanager
+def write_transaction():
+    connection = db()
+    if isinstance(connection, PostgresConnection):
+        with connection.connection.transaction():
+            # Match SQLite's single-writer semantics for weekly ledger changes.
+            connection.execute('SELECT pg_advisory_xact_lock(71634201)')
+            yield connection
+    else:
+        with connection:
+            connection.execute('BEGIN IMMEDIATE')
+            yield connection
 
 
 @app.teardown_appcontext
@@ -138,7 +180,7 @@ def current_period(at):
 
 
 def ensure_period(period):
-    db().execute('INSERT OR IGNORE INTO periods SELECT ?, close FROM settings', (period,))
+    db().execute('INSERT INTO periods SELECT ?, close FROM settings WHERE id=1 ON CONFLICT DO NOTHING', (period,))
 
 
 def rate_for(period):
@@ -273,10 +315,10 @@ def create_account(email, name, role, vendor, password):
     if (role == 'vendor') != (vendor is not None):
         raise click.ClickException('Specify --vendor only for vendor accounts.')
     try:
-        with db() as connection:
+        with write_transaction() as connection:
             connection.execute('INSERT INTO accounts(email,name,role,vendor,password_hash) VALUES (?,?,?,?,?)',
                                (email.strip().lower(), name.strip(), role, vendor, generate_password_hash(password)))
-    except sqlite3.IntegrityError:
+    except (sqlite3.IntegrityError, psycopg.IntegrityError):
         raise click.ClickException('This email already exists or the selected vendor does not exist.') from None
     click.echo('Account created.')
 
@@ -285,10 +327,16 @@ def create_account(email, name, role, vendor, password):
 @click.option('--sample-data', is_flag=True, help='Create example sales for the open period once.')
 def demo_accounts_command(sample_data):
     """Create three demo accounts and optionally add example sales."""
-    with db() as connection:
-        connection.execute('BEGIN IMMEDIATE')
+    seed_demo_accounts(sample_data)
+    click.echo('Demo accounts ready.')
+
+
+def seed_demo_accounts(sample_data):
+    with write_transaction() as connection:
         for email, name, role, vendor in DEMO_ACCOUNTS:
-            connection.execute('INSERT OR IGNORE INTO accounts(email,name,role,vendor,password_hash) VALUES (?,?,?,?,?)',
+            if connection.execute('SELECT 1 FROM accounts WHERE email=?', (email,)).fetchone():
+                continue
+            connection.execute('INSERT INTO accounts(email,name,role,vendor,password_hash) VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING',
                                (email, name, role, vendor, generate_password_hash(DEMO_PASSWORD)))
         if sample_data:
             at = now()
@@ -299,12 +347,11 @@ def demo_accounts_command(sample_data):
             examples = [(1, 3_800_000), (2, 2_450_000), (3, 1_275_000), (1, 620_000)]
             for index, (vendor, amount) in enumerate(examples, 1):
                 ref = f'CP-SAMPLE-{index:02}'
-                result = connection.execute('INSERT OR IGNORE INTO sales VALUES (?,?,?,?,?,?)',
+                result = connection.execute('INSERT INTO sales VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING',
                                             (ref, vendor, DEMO_ACCOUNTS[0][1], amount, at.isoformat(), period))
                 if result.rowcount:
                     connection.execute('INSERT INTO purchases VALUES (?,?,?)',
                                        (ref, student_id, 'Sample campus payment'))
-    click.echo('Demo accounts ready.')
 
 
 def eligible_to_generate(period, at):
@@ -320,11 +367,12 @@ def generate(period, at):
             continue
         result = db().execute("""
             INSERT INTO settlements (vendor,period,gross,rate,commission,net,status,created)
-            VALUES (?,?,?,?,?,?,'Pending review',?)
+            VALUES (?,?,?,?,?,?,'Pending review',?) RETURNING id
             """, (row['vendor']['id'], period, row['gross'], row['rate'], row['commission'],
                   row['net'], at.isoformat()))
+        settlement_id = result.fetchone()['id']
         db().executemany('INSERT INTO settlement_sales VALUES (?,?)',
-                         [(sale['ref'], result.lastrowid) for sale in row['items'] if not sale['reversed']])
+                         [(sale['ref'], settlement_id) for sale in row['items'] if not sale['reversed']])
 
 
 def review(settlement, decision, at):
@@ -362,8 +410,7 @@ def action():
     operation = request.form.get('operation')
     period = selected_period(now(), request.form.get('period'))
     try:
-        with db() as connection:
-            connection.execute('BEGIN IMMEDIATE')
+        with write_transaction() as connection:
             at = now()
             if operation == 'pay' and role == 'student':
                 product_id = request.form.get('product', type=int)
@@ -443,7 +490,7 @@ def action():
                 flash(f'Updated {len(settlements)} statement(s).')
             else:
                 abort(403)
-    except sqlite3.IntegrityError:
+    except (sqlite3.IntegrityError, psycopg.IntegrityError):
         flash('This ledger entry already exists.', 'error')
     except ValueError as error:
         flash(str(error), 'error')
@@ -465,8 +512,7 @@ def dashboard():
     if at.weekday() == 4 and role in {'admin', 'vendor'}:
         today = at.date().isoformat()
         if eligible_to_generate(today, at):
-            with db() as connection:
-                connection.execute('BEGIN IMMEDIATE')
+            with write_transaction():
                 if eligible_to_generate(today, at):
                     generate(today, at)
     rows = values_for(period)
@@ -557,5 +603,23 @@ def report(kind):
                     headers={'Content-Disposition': f'attachment; filename=settlements-{period}.{kind}'})
 
 
-with app.app_context():
-    db().executescript(SCHEMA)
+def initialize_database():
+    with app.app_context():
+        if not app.config['DATABASE_URL']:
+            db().executescript(SCHEMA)
+        else:
+            schema = SCHEMA
+            for table, start in [('accounts', 1), ('rates', 2), ('settlements', 1)]:
+                schema = schema.replace(
+                    f'CREATE TABLE IF NOT EXISTS {table} (\n    id INTEGER PRIMARY KEY',
+                    f'CREATE TABLE IF NOT EXISTS {table} (\n    id INTEGER GENERATED BY DEFAULT AS IDENTITY (START WITH {start}) PRIMARY KEY'
+                )
+            with write_transaction() as connection:
+                for statement in schema.split(';'):
+                    if statement.strip():
+                        connection.execute(statement)
+        if os.getenv('CAMPUSPRO_DEMO') == '1':
+            seed_demo_accounts(sample_data=True)
+
+
+initialize_database()

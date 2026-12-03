@@ -1,6 +1,6 @@
 # QuadTally
 
-QuadTally is a campus marketplace with a student checkout, vendor wallet, and institution settlement dashboard. It records payments and payouts in SQLite. The checkout and payout integrations are simulated.
+QuadTally is a campus marketplace with a student checkout, vendor wallet, and institution settlement dashboard. It records payments and payouts in SQLite locally or PostgreSQL on Vercel. The checkout and payout integrations are simulated.
 
 ## Start a demo
 
@@ -21,6 +21,20 @@ Open http://127.0.0.1:3000 and choose a demo account on the sign-in page. The pa
 | Institution administrator | admin@demo.campuspro.app |
 
 For a separate installation, start with a fresh database and provision individual accounts using `flask --app app create-account`. Set `CAMPUSPRO_SECRET` to a persistent random secret and `CAMPUSPRO_SECURE_COOKIE=1` when serving over HTTPS. Set `CAMPUSPRO_DB` to choose the SQLite file. Shared demo credentials grant access to the shared demo database. Use simulated data in that instance.
+
+## Deploy to Vercel
+
+Import this repository into a Vercel project. Select the Flask framework preset and leave the build and output settings at their defaults. The entry point is `app.py`.
+
+Connect a persistent PostgreSQL database before deploying. Configure these server-side environment variables for each Vercel environment that will run the app:
+
+| Variable | Value |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string from the database provider. `POSTGRES_URL` is also supported. |
+| `CAMPUSPRO_SECRET` | A stable random secret for signing session cookies. Generate one with `python -c 'import secrets; print(secrets.token_hex(32))'`. |
+| `CAMPUSPRO_DEMO` | Set to `1` for a demo deployment with shared sample accounts and transactions. Leave unset for private accounts. |
+
+QuadTally initializes the schema when the app starts and reuses the same database across deployments. Use a separate database for a shared demo and for any environment with private data. Existing local SQLite records are not automatically copied into PostgreSQL. To provision individual accounts, run the `create-account` command with the deployment database connection configured on an authorized machine.
 
 ## Settlement rules
 
