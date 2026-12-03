@@ -1,0 +1,453 @@
+import csv
+import hmac
+import io
+import os
+import secrets
+import sqlite3
+from datetime import date, datetime, time, timedelta
+from hashlib import sha256
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from flask import Flask, Response, abort, flash, g, redirect, render_template, request, session, url_for
+from reportlab.lib.pagesizes import landscape, A4
+from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
+
+app = Flask(__name__, instance_relative_config=True)
+Path(app.instance_path).mkdir(exist_ok=True)
+app.config.update(DATABASE=os.getenv("CAMPUSPRO_DB", str(Path(app.instance_path) / "campuspro.sqlite")),
+                  SECRET_KEY=os.getenv("CAMPUSPRO_SECRET") or secrets.token_hex(32))
+LAGOS = ZoneInfo("Africa/Lagos")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS vendors (
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (
+    id INTEGER PRIMARY KEY CHECK(id=1), close TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS periods (
+    friday TEXT PRIMARY KEY, close TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rates (
+    id INTEGER PRIMARY KEY, period TEXT NOT NULL, rate INTEGER NOT NULL,
+    actor TEXT NOT NULL, changed TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sales (
+    ref TEXT PRIMARY KEY, vendor INTEGER NOT NULL REFERENCES vendors(id),
+    student TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount>0),
+    paid TEXT NOT NULL, period TEXT NOT NULL REFERENCES periods(friday)
+);
+CREATE TABLE IF NOT EXISTS reversals (
+    ref TEXT PRIMARY KEY REFERENCES sales(ref), created TEXT NOT NULL,
+    actor TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settlements (
+    id INTEGER PRIMARY KEY, vendor INTEGER NOT NULL REFERENCES vendors(id),
+    period TEXT NOT NULL REFERENCES periods(friday), gross INTEGER NOT NULL,
+    rate INTEGER NOT NULL, commission INTEGER NOT NULL, net INTEGER NOT NULL,
+    status TEXT NOT NULL, created TEXT NOT NULL, reviewed_by TEXT, reviewed_at TEXT,
+    UNIQUE(vendor,period)
+);
+CREATE TABLE IF NOT EXISTS settlement_sales (
+    ref TEXT PRIMARY KEY REFERENCES sales(ref), settlement INTEGER NOT NULL REFERENCES settlements(id)
+);
+CREATE TABLE IF NOT EXISTS withdrawals (
+    settlement INTEGER PRIMARY KEY REFERENCES settlements(id),
+    amount INTEGER NOT NULL, requested TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS payouts (
+    settlement INTEGER PRIMARY KEY REFERENCES withdrawals(settlement),
+    amount INTEGER NOT NULL, confirmed TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS allocations (
+    settlement INTEGER PRIMARY KEY REFERENCES payouts(settlement),
+    amount INTEGER NOT NULL, allocated TEXT NOT NULL
+);
+INSERT OR IGNORE INTO settings VALUES (1, '12:00');
+INSERT OR IGNORE INTO rates VALUES (1,'0001-01-01',1500,'System','0001-01-01');
+INSERT OR IGNORE INTO vendors VALUES
+    (1,'Campus Kitchen','Food & Drinks'),
+    (2,'Print Hub','Printing & Supplies'),
+    (3,'Book Nook','Books');
+"""
+
+
+def db():
+    if 'db' not in g:
+        g.db = sqlite3.connect(app.config['DATABASE'], timeout=10)
+        g.db.row_factory = sqlite3.Row
+        g.db.execute('PRAGMA foreign_keys=ON')
+    return g.db
+
+
+@app.teardown_appcontext
+def close_db(error):
+    if 'db' in g:
+        g.db.close()
+
+
+def now():
+    return datetime.now(LAGOS)
+
+
+def day(value):
+    return date.fromisoformat(value)
+
+
+def cutoff(friday, close):
+    return datetime.combine(day(friday), time.fromisoformat(close), LAGOS)
+
+
+def current_period(at):
+    friday = at.date() + timedelta(days=(4 - at.weekday()) % 7)
+    key = friday.isoformat()
+    stored = db().execute('SELECT close FROM periods WHERE friday=?', (key,)).fetchone()
+    close = stored['close'] if stored else db().execute('SELECT close FROM settings').fetchone()['close']
+    return key if at < cutoff(key, close) else (friday + timedelta(days=7)).isoformat()
+
+
+def ensure_period(period):
+    db().execute('INSERT OR IGNORE INTO periods SELECT ?, close FROM settings', (period,))
+
+
+def rate_for(period):
+    return db().execute('SELECT rate FROM rates WHERE period<=? ORDER BY period DESC,id DESC LIMIT 1',
+                        (period,)).fetchone()['rate']
+
+
+def split(gross, rate):
+    commission = (gross * rate + 5000) // 10000
+    return commission, gross - commission
+
+
+def values_for(period):
+    data = db().execute("""
+        SELECT s.*, r.created AS reversed FROM sales s
+        LEFT JOIN reversals r USING(ref) WHERE s.period=? ORDER BY paid, ref
+        """, (period,)).fetchall()
+    settlements = {row['vendor']: row for row in db().execute(
+        'SELECT * FROM settlements WHERE period=?', (period,))}
+    vendors = db().execute('SELECT * FROM vendors ORDER BY id').fetchall()
+    result = []
+    for vendor in vendors:
+        items = [sale for sale in data if sale['vendor'] == vendor['id']]
+        settlement = settlements.get(vendor['id'])
+        rate = settlement['rate'] if settlement else rate_for(period)
+        daily = [0] * 6
+        for sale in items:
+            if not sale['reversed']:
+                timestamp = datetime.fromisoformat(sale['paid'])
+                index = timestamp.weekday()
+                if timestamp.date() < day(period) - timedelta(days=4):
+                    index = 5
+                daily[index] += sale['amount']
+        gross = settlement['gross'] if settlement else sum(daily)
+        commission, net = split(gross, rate)
+        result.append(dict(vendor=dict(vendor), items=items, daily=daily, gross=gross, rate=rate,
+                           commission=commission, net=net, settlement=settlement,
+                           status=settlement['status'] if settlement else 'Accumulating'))
+    return result
+
+
+def selected_period(at, requested):
+    default = at.date().isoformat() if at.weekday() == 4 else current_period(at)
+    try:
+        if requested and day(requested).weekday() == 4:
+            return requested
+    except ValueError:
+        abort(400, 'Select a valid Friday.')
+    return default
+
+
+def amount_in_minor_units(value, maximum):
+    try:
+        amount = Decimal(value) * 100
+        if not amount.is_finite() or amount != amount.to_integral_value() or not 0 <= amount <= maximum:
+            raise ValueError
+        return int(amount)
+    except (InvalidOperation, ValueError):
+        raise ValueError('Enter a valid amount with up to two decimal places.') from None
+
+
+@app.template_filter('money')
+def money(value):
+    whole, minor = divmod(value, 100)
+    return f'₦{whole:,}.{minor:02d}'
+
+
+@app.template_filter('percent')
+def percent(value):
+    return f'{Decimal(value) / 100:g}%'
+
+
+@app.before_request
+def protect_forms():
+    if 'csrf' not in session:
+        session['csrf'] = secrets.token_hex(24)
+    if request.method == 'POST' and not hmac.compare_digest(request.form.get('csrf', ''), session['csrf']):
+        abort(403)
+
+
+def actor():
+    return session.get('actor', 'Demo Administrator')
+
+
+def vendor_id():
+    return session.get('vendor', 1)
+
+
+@app.post('/demo-role')
+def demo_role():
+    role = request.form.get('role')
+    if role not in {'admin', 'vendor', 'student'}:
+        abort(400)
+    session['role'] = role
+    session['actor'] = request.form.get('name', '').strip()[:120] or {
+        'admin': 'Demo Administrator', 'student': 'Demo Student', 'vendor': 'Demo Vendor'
+    }[role]
+    if role == 'vendor':
+        session['vendor'] = request.form.get('vendor', type=int) or 1
+        if not db().execute('SELECT id FROM vendors WHERE id=?', (vendor_id(),)).fetchone():
+            session['vendor'] = 1
+    return redirect(url_for('dashboard'))
+
+
+def eligible_to_generate(period, at):
+    stored = db().execute('SELECT close FROM periods WHERE friday=?', (period,)).fetchone()
+    return bool(stored and at.weekday() == 4 and at >= cutoff(period, stored['close']))
+
+
+def generate(period, at):
+    if not eligible_to_generate(period, at):
+        raise ValueError('Statements can be generated on Friday after the selected period closes.')
+    for row in values_for(period):
+        if row['settlement'] or not row['gross']:
+            continue
+        result = db().execute("""
+            INSERT INTO settlements (vendor,period,gross,rate,commission,net,status,created)
+            VALUES (?,?,?,?,?,?,'Pending review',?)
+            """, (row['vendor']['id'], period, row['gross'], row['rate'], row['commission'],
+                  row['net'], at.isoformat()))
+        db().executemany('INSERT INTO settlement_sales VALUES (?,?)',
+                         [(sale['ref'], result.lastrowid) for sale in row['items'] if not sale['reversed']])
+
+
+def review(settlement, decision, at):
+    if at.weekday() != 4 or settlement['status'] not in (
+        {'Pending review', 'Rejected'} if decision == 'approve' else {'Pending review'}
+    ):
+        raise ValueError('Only eligible statements may be reviewed on Friday.')
+    db().execute('UPDATE settlements SET status=?,reviewed_by=?,reviewed_at=? WHERE id=?',
+                 ('Approved' if decision == 'approve' else 'Rejected', actor(),
+                  at.isoformat(), settlement['id']))
+
+
+def withdraw(settlement, at):
+    if at.weekday() != 4 or settlement['status'] != 'Approved':
+        raise ValueError('Withdrawals require an approved settlement and can only be requested on Friday.')
+    db().execute('INSERT INTO withdrawals VALUES (?,?,?)',
+                 (settlement['id'], settlement['net'], at.isoformat()))
+    db().execute("UPDATE settlements SET status='Withdrawal requested' WHERE id=?", (settlement['id'],))
+
+
+def complete(settlement, at):
+    if at.weekday() != 4 or settlement['status'] != 'Withdrawal requested':
+        raise ValueError('Payout confirmation requires a withdrawal request and must take place on Friday.')
+    db().execute('INSERT INTO payouts VALUES (?,?,?)', (settlement['id'], settlement['net'], at.isoformat()))
+    db().execute('INSERT INTO allocations VALUES (?,?,?)',
+                 (settlement['id'], settlement['commission'], at.isoformat()))
+    db().execute("UPDATE settlements SET status='Completed' WHERE id=?", (settlement['id'],))
+
+
+@app.post('/action')
+def action():
+    role = session.get('role', 'admin')
+    operation = request.form.get('operation')
+    period = selected_period(now(), request.form.get('period'))
+    try:
+        with db() as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            at = now()
+            if operation == 'pay' and role == 'student':
+                amount = amount_in_minor_units(request.form.get('amount', ''), 100_000_000_00)
+                vendor = request.form.get('vendor', type=int)
+                if not amount or not connection.execute('SELECT id FROM vendors WHERE id=?', (vendor,)).fetchone():
+                    raise ValueError('Select a vendor and enter a positive amount.')
+                period = current_period(at)
+                ensure_period(period)
+                payment_key = request.form.get('payment_key', '')
+                if len(payment_key) != 32:
+                    raise ValueError('Reload the payment form and try again.')
+                ref = 'CP-' + sha256(f"{session['csrf']}:{payment_key}".encode()).hexdigest()[:24].upper()
+                connection.execute('INSERT INTO sales VALUES (?,?,?,?,?,?)',
+                                   (ref, vendor, actor(), amount, at.isoformat(), period))
+                flash(f'Payment recorded. Reference {ref}.')
+            elif operation == 'settings' and role == 'admin':
+                open_period = current_period(at)
+                rate = amount_in_minor_units(request.form.get('rate', ''), 10000)
+                close = time.fromisoformat(request.form.get('close', '')).strftime('%H:%M')
+                if at >= cutoff(open_period, close):
+                    raise ValueError('Choose a close time that is still in the future for the open period.')
+                # A cutoff that has already passed must remain in effect for its period.
+                next_friday = at.date() + timedelta(days=(4 - at.weekday()) % 7)
+                ensure_period(next_friday.isoformat())
+                ensure_period(open_period)
+                connection.execute('UPDATE settings SET close=?', (close,))
+                connection.execute('UPDATE periods SET close=? WHERE friday=?', (close, open_period))
+                if rate != rate_for(open_period):
+                    connection.execute('INSERT INTO rates(period,rate,actor,changed) VALUES (?,?,?,?)',
+                                       (open_period, rate, actor(), at.isoformat()))
+                flash('Commission and settlement settings saved.')
+            elif operation == 'reverse' and role == 'admin':
+                sale = connection.execute("""
+                    SELECT s.* FROM sales s LEFT JOIN settlements t
+                    ON s.vendor=t.vendor AND s.period=t.period
+                    WHERE s.ref=? AND t.id IS NULL
+                    """, (request.form.get('ref'),)).fetchone()
+                if not sale:
+                    raise ValueError('This payment cannot be reversed after its statement is generated.')
+                connection.execute('INSERT INTO reversals VALUES (?,?,?)', (sale['ref'], at.isoformat(), actor()))
+                flash('Reversal recorded.')
+            elif operation == 'generate' and role == 'admin':
+                generate(period, at)
+                flash('Eligible statements generated.')
+            elif operation in {'approve', 'reject', 'complete', 'withdraw', 'bulk_approve', 'bulk_complete'}:
+                if role != ('vendor' if operation == 'withdraw' else 'admin'):
+                    abort(403)
+                if operation.startswith('bulk_'):
+                    status = 'Pending review' if operation == 'bulk_approve' else 'Withdrawal requested'
+                    settlements = connection.execute('SELECT * FROM settlements WHERE period=? AND status=?',
+                                                     (period, status)).fetchall()
+                    if not settlements:
+                        raise ValueError('There are no eligible settlements for this action.')
+                else:
+                    settlement = connection.execute('SELECT * FROM settlements WHERE id=?',
+                                                    (request.form.get('id', type=int),)).fetchone()
+                    if not settlement or (role == 'vendor' and settlement['vendor'] != vendor_id()):
+                        abort(404)
+                    settlements = [settlement]
+                for settlement in settlements:
+                    if operation in {'approve', 'reject', 'bulk_approve'}:
+                        review(settlement, 'approve' if operation == 'bulk_approve' else operation, at)
+                    elif operation == 'withdraw':
+                        withdraw(settlement, at)
+                    else:
+                        complete(settlement, at)
+                flash(f'Updated {len(settlements)} statement(s).')
+            else:
+                abort(403)
+    except sqlite3.IntegrityError:
+        flash('This ledger entry already exists.', 'error')
+    except ValueError as error:
+        flash(str(error), 'error')
+    return redirect(url_for('dashboard', period=period))
+
+
+@app.get('/')
+def dashboard():
+    at = now()
+    role = session.get('role', 'admin')
+    open_period = current_period(at)
+    period = selected_period(at, request.args.get('period'))
+    if role == 'vendor':
+        period = selected_period(at, request.args.get('period', open_period if at.weekday() != 4 else None))
+    # Materialize closed statements on the first Friday dashboard visit.
+    # The explicit generation action remains available to catch up older periods.
+    if at.weekday() == 4 and role in {'admin', 'vendor'}:
+        today = at.date().isoformat()
+        if eligible_to_generate(today, at):
+            with db() as connection:
+                connection.execute('BEGIN IMMEDIATE')
+                if eligible_to_generate(today, at):
+                    generate(today, at)
+    rows = values_for(period)
+    all_vendors = [row['vendor'] for row in rows]
+    totals = {
+        'gross': sum(row['gross'] for row in rows),
+        'commission': sum(row['commission'] for row in rows),
+        'net': sum(row['net'] for row in rows),
+        'completed': sum(row['status'] == 'Completed' for row in rows),
+        'approved': sum(row['status'] in {'Approved', 'Withdrawal requested', 'Completed'} for row in rows),
+        'pending': sum(row['status'] == 'Withdrawal requested' for row in rows),
+        'liability': sum(row['net'] for row in rows if row['status'] != 'Completed'),
+    }
+    statuses = ['Accumulating', 'Pending review', 'Rejected', 'Approved', 'Withdrawal requested', 'Completed']
+    requested_vendor = request.args.get('vendor', type=int)
+    status = request.args.get('status')
+    start = request.args.get('start', '')
+    end = request.args.get('end', '')
+    for row in rows:
+        row['visible_items'] = [item for item in row['items']
+                                if (not start or item['paid'][:10] >= start)
+                                and (not end or item['paid'][:10] <= end)]
+    history = {}
+    for statement in db().execute('SELECT * FROM settlements ORDER BY period DESC'):
+        history.setdefault(statement['vendor'], []).append(statement)
+    payments = []
+    if role == 'vendor':
+        rows = [row for row in rows if row['vendor']['id'] == vendor_id()]
+    elif role == 'admin':
+        rows = [row for row in rows if (not requested_vendor or row['vendor']['id'] == requested_vendor)
+                and (not status or row['status'] == status)
+                and (not (start or end) or row['visible_items'])]
+    else:
+        payments = db().execute("""
+            SELECT s.*,v.name,r.created AS reversed FROM sales s JOIN vendors v ON s.vendor=v.id
+            LEFT JOIN reversals r USING(ref) WHERE student=? ORDER BY paid DESC
+            """, (actor(),)).fetchall()
+        rows = []
+    close = db().execute('SELECT close FROM periods WHERE friday=?', (open_period,)).fetchone()
+    if close is None:
+        close = db().execute('SELECT close FROM settings').fetchone()
+    comparison = []
+    if role == 'admin':
+        recorded = db().execute('SELECT DISTINCT period FROM sales ORDER BY period DESC').fetchall()
+        for item in recorded:
+            comparison_period = item['period']
+            period_rows = values_for(comparison_period)
+            comparison.append((comparison_period, *(sum(row[key] for row in period_rows)
+                                                       for key in ('gross', 'commission', 'net'))))
+    return render_template('dashboard.html', role=role, actor=actor(), rows=rows, totals=totals,
+                           period=period, open_period=open_period, close=close['close'],
+                           rates=db().execute('SELECT * FROM rates ORDER BY id DESC').fetchall(),
+                           active_rate=rate_for(open_period), statuses=statuses, vendors=all_vendors,
+                           history=history, payments=payments, friday=at.weekday() == 4,
+                           can_generate=eligible_to_generate(period, at), vendor_id=vendor_id(),
+                           comparison=comparison, payment_key=secrets.token_hex(16),
+                           current_wallet=next(row for row in values_for(open_period)
+                                               if row['vendor']['id'] == vendor_id())
+                           if role == 'vendor' else None)
+
+
+@app.get('/report/<kind>')
+def report(kind):
+    if session.get('role', 'admin') != 'admin':
+        abort(403)
+    period = selected_period(now(), request.args.get('period'))
+    table = [['Vendor', 'ID', 'Gross (NGN)', 'Rate', 'Commission (NGN)', 'Net (NGN)', 'Status']]
+    for row in values_for(period):
+        table.append([row['vendor']['name'], row['vendor']['id'], money(row['gross'])[1:], percent(row['rate']),
+                      money(row['commission'])[1:], money(row['net'])[1:], row['status']])
+    if kind == 'csv':
+        buffer = io.StringIO()
+        csv.writer(buffer).writerows(table)
+        content, mimetype = buffer.getvalue(), 'text/csv'
+    elif kind == 'pdf':
+        buffer = io.BytesIO()
+        document = SimpleDocTemplate(buffer, pagesize=landscape(A4), title=f'CampusPro settlements {period}')
+        title = Table([[f'CampusPro weekly settlements | Friday {period}']])
+        report_table = Table(table, repeatRows=1)
+        report_table.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), '#e6edff'),
+                                          ('BOTTOMPADDING', (0, 0), (-1, -1), 8)]))
+        document.build([title, report_table])
+        content, mimetype = buffer.getvalue(), 'application/pdf'
+    else:
+        abort(404)
+    return Response(content, mimetype=mimetype,
+                    headers={'Content-Disposition': f'attachment; filename=settlements-{period}.{kind}'})
+
+
+with app.app_context():
+    db().executescript(SCHEMA)

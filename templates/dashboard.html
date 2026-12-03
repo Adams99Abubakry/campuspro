@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CampusPro | Weekly settlements</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span aria-hidden="true">CP</span> CampusPro</div>
+  <form method="post" action="{{ url_for('demo_role') }}" class="switch">
+    <input type="hidden" name="csrf" value="{{ session.csrf }}">
+    <label>Demo role <select name="role">
+      {% for value, label in [('admin','Institution administrator'),('vendor','Vendor'),('student','Student')] %}
+      <option value="{{ value }}" {% if value == role %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select></label>
+    <label>Vendor account <select name="vendor">
+      {% for vendor in vendors %}<option value="{{ vendor.id }}" {% if vendor.id == vendor_id %}selected{% endif %}>{{ vendor.name }}</option>{% endfor %}
+    </select></label>
+    <label>Display name <input name="name" placeholder="Demo account" maxlength="120"></label>
+    <button class="secondary">Switch</button>
+  </form>
+</header>
+<main>
+  <div class="intro">
+    <div>
+      <div class="eyebrow">{{ 'INSTITUTION FINANCE' if role == 'admin' else 'VENDOR FINANCE' if role == 'vendor' else 'CAMPUS MARKETPLACE' }}</div>
+      <h1>{{ 'Weekly settlements' if role == 'admin' else 'Weekly wallet' if role == 'vendor' else 'Vendor payments' }}</h1>
+      <p>{{ 'Review vendor sales and Friday payouts.' if role == 'admin' else 'Track sales, commission, and withdrawals.' if role == 'vendor' else 'Make a simulated payment and review your receipts.' }}</p>
+    </div>
+    <div class="period"><span>Open period closes</span><strong>{{ open_period }} · {{ close }} WAT</strong></div>
+  </div>
+  {% for category, message in get_flashed_messages(with_categories=true) %}
+  <p class="notice {{ category }}" role="status">{{ message }}</p>
+  {% endfor %}
+
+  {% macro act(operation, label, statement=none, ref=none) %}
+  <form class="inline" method="post" action="{{ url_for('action') }}">
+    <input type="hidden" name="csrf" value="{{ session.csrf }}">
+    <input type="hidden" name="period" value="{{ period }}">
+    <input type="hidden" name="operation" value="{{ operation }}">
+    {% if statement %}<input type="hidden" name="id" value="{{ statement.id }}">{% endif %}
+    {% if ref %}<input type="hidden" name="ref" value="{{ ref }}">{% endif %}
+    <button class="{{ 'secondary' if operation in ['reject','reverse'] else '' }}">{{ label }}</button>
+  </form>
+  {% endmacro %}
+
+  {% macro metrics(items) %}
+  <div class="metrics">
+    {% for label, value in items %}
+    <div class="metric"><span>{{ label }}</span><strong>{{ value }}</strong></div>
+    {% endfor %}
+  </div>
+  {% endmacro %}
+
+  {% macro statement_actions(statement) %}
+    {% if friday and statement %}
+      {% if role == 'admin' and statement.status in ['Pending review', 'Rejected'] %}
+        {{ act('approve', 'Approve', statement) }}
+        {% if statement.status == 'Pending review' %}{{ act('reject', 'Reject', statement) }}{% endif %}
+      {% elif role == 'admin' and statement.status == 'Withdrawal requested' %}
+        {{ act('complete', 'Confirm simulated payout', statement) }}
+      {% elif role == 'vendor' and statement.status == 'Approved' %}
+        {{ act('withdraw', 'Request withdrawal', statement) }}
+      {% endif %}
+    {% endif %}
+  {% endmacro %}
+
+  {% if role != 'student' %}
+  <form class="filters panel" method="get">
+    <label>Settlement Friday <input type="date" name="period" value="{{ period }}" required></label>
+    {% if role == 'admin' %}
+      <label>Vendor <select name="vendor"><option value="">All vendors</option>
+        {% for vendor in vendors %}<option value="{{ vendor.id }}" {% if request.args.get('vendor') == vendor.id|string %}selected{% endif %}>{{ vendor.name }}</option>{% endfor %}
+      </select></label>
+      <label>Status <select name="status"><option value="">All statuses</option>
+        {% for status in statuses %}<option {% if request.args.get('status') == status %}selected{% endif %}>{{ status }}</option>{% endfor %}
+      </select></label>
+      <label>Transaction from <input type="date" name="start" value="{{ request.args.get('start','') }}"></label>
+      <label>Transaction through <input type="date" name="end" value="{{ request.args.get('end','') }}"></label>
+    {% endif %}
+    <button class="secondary">Apply</button>
+  </form>
+  {% endif %}
+
+  {% if role == 'admin' %}
+    {{ metrics([('Marketplace gross',totals.gross|money),('School commission',totals.commission|money),
+                ('Vendor net earnings',totals.net|money),('Outstanding vendor liabilities',totals.liability|money)]) }}
+    {{ metrics([('Total vendors',vendors|length),('Approved settlements',totals.approved),
+                ('Completed settlements',totals.completed),('Pending withdrawal requests',totals.pending)]) }}
+    <section class="panel">
+      <div class="section-head">
+        <div><h2>Vendor weekly accumulation</h2><p>Period ending {{ period }} · West Africa Time</p></div>
+        <div class="actions">
+          <a class="button secondary" href="{{ url_for('report', kind='csv', period=period) }}">Download CSV</a>
+          <a class="button secondary" href="{{ url_for('report', kind='pdf', period=period) }}">Download PDF</a>
+          {% if can_generate %}{{ act('generate','Generate statements') }}{% endif %}
+          {% if friday %}
+            {{ act('bulk_approve','Approve all pending') }}
+            {{ act('bulk_complete','Confirm requested payouts') }}
+          {% endif %}
+        </div>
+      </div>
+      <div class="scroll"><table>
+        <thead><tr><th>Vendor</th><th>ID</th><th>Category</th><th>Mon</th><th>Tue</th><th>Wed</th><th>Thu</th><th>Fri</th><th>Prior days</th>
+          <th>Weekly gross</th><th>Rate</th><th>School commission</th><th>Vendor net</th><th>Withdrawal status</th></tr></thead>
+        <tbody>
+          {% for row in rows %}
+          <tr><td><a href="#vendor-{{ row.vendor.id }}">{{ row.vendor.name }}</a></td><td>{{ row.vendor.id }}</td><td>{{ row.vendor.category }}</td>
+            {% for value in row.daily %}<td>{{ value|money }}</td>{% endfor %}
+            <td><strong>{{ row.gross|money }}</strong></td><td>{{ row.rate|percent }}</td><td>{{ row.commission|money }}</td>
+            <td>{{ row.net|money }}</td><td><span class="status">{{ row.status }}</span></td></tr>
+          {% else %}<tr><td colspan="14">No vendors match these filters.</td></tr>{% endfor %}
+        </tbody>
+      </table></div>
+    </section>
+    {% for row in rows %}
+    <details class="panel" id="vendor-{{ row.vendor.id }}">
+      <summary>{{ row.vendor.name }} · Weekly statement</summary>
+      <p>{{ row.gross|money }} gross · {{ row.rate|percent }} rate · {{ row.commission|money }} school commission · {{ row.net|money }} vendor net</p>
+      {{ statement_actions(row.settlement) }}
+      {% if row.settlement and row.settlement.reviewed_at %}
+      <p>Reviewed by {{ row.settlement.reviewed_by }} on {{ row.settlement.reviewed_at }}</p>
+      {% endif %}
+      <div class="scroll"><table>
+        <thead><tr><th>Reference</th><th>Payment date (WAT)</th><th>Student</th><th>Gross</th><th>Ledger status</th></tr></thead>
+        <tbody>
+          {% for item in row.visible_items %}
+          <tr><td>{{ item.ref }}</td><td>{{ item.paid[:16]|replace('T',' ') }}</td><td>{{ item.student }}</td><td>{{ item.amount|money }}</td>
+            <td>{% if item.reversed %}Reversed {{ item.reversed[:16]|replace('T',' ') }}
+                {% elif row.settlement %}Included in statement
+                {% else %}Eligible {{ act('reverse','Reverse payment',ref=item.ref) }}{% endif %}</td></tr>
+          {% else %}<tr><td colspan="5">No matching payments.</td></tr>{% endfor %}
+        </tbody>
+      </table></div>
+      <h3>Settlement history</h3>
+      {% for item in history.get(row.vendor.id, []) %}
+      <p><a href="{{ url_for('dashboard', period=item.period, vendor=row.vendor.id) }}">{{ item.period }}</a> · {{ item.status }} · {{ item.rate|percent }} · {{ item.net|money }} net</p>
+      {% else %}<p>No statements yet.</p>{% endfor %}
+    </details>
+    {% endfor %}
+
+    <section class="panel">
+      <h2>Compare settlement periods</h2>
+      <div class="scroll"><table>
+        <thead><tr><th>Friday</th><th>Gross sales</th><th>School commission</th><th>Vendor net</th></tr></thead>
+        <tbody>{% for friday_date, gross, commission, net in comparison %}
+        <tr><td><a href="{{ url_for('dashboard',period=friday_date) }}">{{ friday_date }}</a></td>
+          <td>{{ gross|money }}</td><td>{{ commission|money }}</td><td>{{ net|money }}</td></tr>
+        {% else %}<tr><td colspan="4">No periods with recorded payments.</td></tr>{% endfor %}</tbody>
+      </table></div>
+    </section>
+
+    <section class="panel">
+      <h2>Commission and settlement settings</h2>
+      <form class="filters" method="post" action="{{ url_for('action') }}">
+        <input type="hidden" name="csrf" value="{{ session.csrf }}">
+        <input type="hidden" name="operation" value="settings">
+        <label>Active commission (%) <input required type="number" name="rate" min="0" max="100" step="0.01" value="{{ active_rate / 100 }}"></label>
+        <label>Friday close (WAT) <input required type="time" name="close" value="{{ close }}"></label>
+        <button>Save settings</button>
+      </form>
+      <h3>Commission history</h3>
+      <div class="scroll"><table><thead><tr><th>Rate</th><th>Changed at (WAT)</th><th>Changed by</th><th>Effective period ending</th></tr></thead>
+      <tbody>{% for entry in rates %}<tr><td>{{ entry.rate|percent }}</td><td>{{ entry.changed[:16]|replace('T',' ') if entry.id != 1 else 'Initial setting' }}</td>
+        <td>{{ entry.actor }}</td><td>{{ entry.period if entry.id != 1 else 'All periods until changed' }}</td></tr>{% endfor %}</tbody></table></div>
+    </section>
+
+  {% elif role == 'vendor' %}
+    {% for row in rows %}
+      <h2>{{ row.vendor.name }}</h2>
+      {{ metrics([('Current week gross sales',current_wallet.gross|money),('Estimated institution commission',current_wallet.commission|money),
+                  ('Estimated net earnings',current_wallet.net|money),
+                  ('Total withdrawn',history.get(row.vendor.id,[])|selectattr('status','equalto','Completed')|sum(attribute='net')|money)]) }}
+      <section class="panel">
+        <h2>{{ 'Your weekly settlement is ready.' if friday and row.settlement and row.status != 'Completed' else 'Weekly accumulation' }}</h2>
+        <p>Period ending {{ period }} · {{ row.rate|percent }} commission · {{ row.status }}</p>
+        {% if not row.settlement %}
+          <div class="week">
+            {% for label in ['Mon','Tue','Wed','Thu','Fri','Prior days'] %}
+            <div><span>{{ label }}</span><strong>{{ row.daily[loop.index0]|money }}</strong></div>
+            {% endfor %}
+          </div>
+        {% endif %}
+        {{ statement_actions(row.settlement) }}
+        {% if row.status in ['Accumulating','Pending review','Rejected'] %}<p>Withdrawal opens on Friday after institution approval.</p>{% endif %}
+      </section>
+      <section class="panel">
+        <h2>Previous settlements</h2>
+        <div class="scroll"><table>
+          <thead><tr><th>Friday</th><th>Gross</th><th>Rate</th><th>Commission</th><th>Net</th><th>Status</th><th>Action</th></tr></thead>
+          <tbody>{% for item in history.get(row.vendor.id, []) %}
+          <tr><td><a href="{{ url_for('dashboard',period=item.period) }}">{{ item.period }}</a></td><td>{{ item.gross|money }}</td>
+              <td>{{ item.rate|percent }}</td><td>{{ item.commission|money }}</td><td>{{ item.net|money }}</td>
+              <td>{{ item.status }}</td><td>{{ statement_actions(item) }}</td></tr>
+          {% else %}<tr><td colspan="7">No statements yet.</td></tr>{% endfor %}</tbody>
+        </table></div>
+      </section>
+    {% endfor %}
+
+  {% else %}
+    <section class="panel">
+      <h2>Pay a vendor</h2>
+      <p>Signed in for this demo as {{ actor }}.</p>
+      <form class="filters" method="post" action="{{ url_for('action') }}">
+        <input type="hidden" name="csrf" value="{{ session.csrf }}">
+        <input type="hidden" name="operation" value="pay">
+        <input type="hidden" name="payment_key" value="{{ payment_key }}">
+        <label>Vendor <select name="vendor">
+          {% for vendor in vendors %}<option value="{{ vendor.id }}">{{ vendor.name }} · {{ vendor.category }}</option>{% endfor %}
+        </select></label>
+        <label>Amount (₦) <input type="number" name="amount" min="0.01" max="100000000" step="0.01" required></label>
+        <button>Simulate payment</button>
+      </form>
+    </section>
+    <section class="panel">
+      <h2>Payment receipts</h2>
+      <div class="scroll"><table>
+        <thead><tr><th>Reference</th><th>Vendor</th><th>Paid (WAT)</th><th>Gross amount</th><th>Settlement Friday</th><th>Status</th></tr></thead>
+        <tbody>{% for item in payments %}<tr><td>{{ item.ref }}</td><td>{{ item.name }}</td><td>{{ item.paid[:16]|replace('T',' ') }}</td>
+          <td>{{ item.amount|money }}</td><td>{{ item.period }}</td><td>{{ 'Reversed' if item.reversed else 'Paid' }}</td></tr>
+        {% else %}<tr><td colspan="6">No payments yet.</td></tr>{% endfor %}</tbody>
+      </table></div>
+    </section>
+  {% endif %}
+</main>
+</body>
+</html>
