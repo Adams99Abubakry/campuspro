@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Sign in | QuadTally</title>
+  <link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}">
+</head>
+<body class="public">
+<header class="public-header wrap">{% include '_brand.html' %}<a class="text-link" href="{{ url_for('landing') }}">Back to home</a></header>
+<main class="wrap login-layout">
+  <section class="login-aside">
+    <p class="eyebrow">QuadTally workspace</p>
+    <h1>Campus commerce in one place.</h1>
+    <p>Sign in to buy from campus vendors, track your sales, or run Friday settlements.</p>
+    <img src="{{ url_for('static',filename='campus.jpg') }}" alt="University campus" width="1200" height="800">
+  </section>
+  <section class="login-panel">
+    <h2>Sign in</h2>
+    {% for category,message in get_flashed_messages(with_categories=true) %}<p class="notice {{ category }}" role="alert">{{ message }}</p>{% endfor %}
+    <form class="login-form" method="post" action="{{ url_for('login',demo=selected_demo[2]) if selected_demo else url_for('login') }}">
+      <input type="hidden" name="csrf" value="{{ session.csrf }}">
+      <label>Email address <input name="email" type="email" required maxlength="254" autocomplete="username" value="{{ request.form.get('email', selected_demo[0] if selected_demo else '') }}"></label>
+      <label>Password <input name="password" type="password" required maxlength="256" autocomplete="current-password" value="{{ demo_password if selected_demo and request.method == 'GET' else '' }}"></label>
+      <button>Sign in <span aria-hidden="true">↗</span></button>
+    </form>
+    {% if demo_accounts %}
+    <div class="demo-accounts">
+      <h3>Demo accounts</h3><p>Choose a role to fill in its sign-in details. Demo payments and payouts are simulated.</p>
+      {% for email,name,role,vendor in demo_accounts %}
+      <a class="demo-choice {{ 'chosen' if selected_demo and selected_demo[2] == role else '' }}" href="{{ url_for('login',demo=role) }}">
+        <span><strong>{{ 'Institution administrator' if role == 'admin' else role|title }}</strong><small>{{ email }}</small></span><span aria-hidden="true">↗</span>
+      </a>
+      {% endfor %}
+      <p>Demo password <code>{{ demo_password }}</code></p>
+    </div>
+    {% endif %}
+  </section>
+</main>
+</body>
+</html>

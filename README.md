@@ -1,17 +1,26 @@
-# CampusPro
+# QuadTally
 
-CampusPro is a simulated campus marketplace and weekly settlement application. It includes student payment receipts, a vendor wallet, and an institution finance dashboard backed by SQLite.
+QuadTally is a campus marketplace with a student checkout, vendor wallet, and institution settlement dashboard. It records payments and payouts in SQLite. The checkout and payout integrations are simulated.
 
-## Run locally
+## Start a demo
 
 ```sh
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-flask --app app run
+flask --app app demo-accounts --sample-data
+gunicorn --bind 127.0.0.1:3000 app:app
 ```
 
-Open http://127.0.0.1:5000. Use **Demo role** to act as the institution administrator, a student, or one of the three vendor accounts. Payments and payouts are simulated. Demo role switching is available to every visitor, so use simulated data only. Set `CAMPUSPRO_SECRET` to a stable random secret to preserve sessions across restarts and `CAMPUSPRO_DB` to override the default SQLite file at `instance/campuspro.sqlite`.
+Open http://127.0.0.1:3000 and choose a demo account on the sign-in page. The password for each demo account is `CampusDemo26!`.
+
+| Role | Email |
+| --- | --- |
+| Student | student@demo.campuspro.app |
+| Vendor | vendor@demo.campuspro.app |
+| Institution administrator | admin@demo.campuspro.app |
+
+For a separate installation, start with a fresh database and provision individual accounts using `flask --app app create-account`. Set `CAMPUSPRO_SECRET` to a persistent random secret and `CAMPUSPRO_SECURE_COOKIE=1` when serving over HTTPS. Set `CAMPUSPRO_DB` to choose the SQLite file. Shared demo credentials grant access to the shared demo database. Use simulated data in that instance.
 
 ## Settlement rules
 
@@ -19,5 +28,7 @@ Open http://127.0.0.1:5000. Use **Demo role** to act as the institution administ
 - The administrator can change the commission and cutoff for the open period. Statements capture the eligible gross, rate, commission and net in integer kobo. Commission rounds to the nearest kobo.
 - The first Friday dashboard visit after the cutoff generates that day's statements. An administrator can also generate closed statements on a Friday, including older periods that were missed.
 - Institution review, vendor withdrawal requests, and simulated payout confirmations take place on Fridays. An unpaid approved statement remains available for a later Friday.
-- Reversals before statement generation retain the original payment and create a linked ledger record. The payout and commission allocation are recorded together when a requested payout is confirmed.
+- Reversals before statement generation retain the original payment and create a linked ledger record. Payout and commission allocation are recorded together when a requested payout is confirmed.
 - Institution exports are available by settlement period in CSV and PDF. The transaction-date filter limits the displayed transactions and matching vendors while preserving full-period financial totals.
+
+Campus photograph sourced from [Unsplash](https://images.unsplash.com/photo-1541339907198-e08756dedf3f).

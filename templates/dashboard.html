@@ -3,31 +3,34 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CampusPro | Weekly settlements</title>
+  <title>{{ "Institution dashboard" if role == "admin" else "Vendor wallet" if role == "vendor" else "Marketplace" }} | QuadTally</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
 <header class="top">
-  <div class="brand"><span aria-hidden="true">CP</span> CampusPro</div>
-  <form method="post" action="{{ url_for('demo_role') }}" class="switch">
-    <input type="hidden" name="csrf" value="{{ session.csrf }}">
-    <label>Demo role <select name="role">
-      {% for value, label in [('admin','Institution administrator'),('vendor','Vendor'),('student','Student')] %}
-      <option value="{{ value }}" {% if value == role %}selected{% endif %}>{{ label }}</option>
-      {% endfor %}
-    </select></label>
-    <label>Vendor account <select name="vendor">
-      {% for vendor in vendors %}<option value="{{ vendor.id }}" {% if vendor.id == vendor_id %}selected{% endif %}>{{ vendor.name }}</option>{% endfor %}
-    </select></label>
-    <label>Display name <input name="name" placeholder="Demo account" maxlength="120"></label>
-    <button class="secondary">Switch</button>
-  </form>
+  {% include '_brand.html' %}
+  <nav class="workspace-nav" aria-label="Workspace">
+    {% if role == 'admin' %}
+      <a href="#accumulation">Settlements</a><a href="#reports">Reports</a><a href="#settings">Settings</a>
+    {% elif role == 'vendor' %}
+      <a href="#wallet">Wallet</a><a href="#history">Settlement history</a>
+    {% else %}
+      <a href="#marketplace">Marketplace</a><a href="#receipts">Receipts</a>
+    {% endif %}
+  </nav>
+  <div class="profile">
+    <span class="avatar" aria-hidden="true">{{ actor[0] }}</span><span>{{ actor }}</span>
+    <form method="post" action="{{ url_for('logout') }}">
+      <input type="hidden" name="csrf" value="{{ session.csrf }}">
+      <button class="secondary">Sign out</button>
+    </form>
+  </div>
 </header>
 <main>
   <div class="intro">
     <div>
       <div class="eyebrow">{{ 'INSTITUTION FINANCE' if role == 'admin' else 'VENDOR FINANCE' if role == 'vendor' else 'CAMPUS MARKETPLACE' }}</div>
-      <h1>{{ 'Weekly settlements' if role == 'admin' else 'Weekly wallet' if role == 'vendor' else 'Vendor payments' }}</h1>
+      <h1>{{ 'Weekly settlements' if role == 'admin' else 'Weekly wallet' if role == 'vendor' else 'Campus marketplace' }}</h1>
       <p>{{ 'Review vendor sales and Friday payouts.' if role == 'admin' else 'Track sales, commission, and withdrawals.' if role == 'vendor' else 'Make a simulated payment and review your receipts.' }}</p>
     </div>
     <div class="period"><span>Open period closes</span><strong>{{ open_period }} · {{ close }} WAT</strong></div>
@@ -90,7 +93,7 @@
                 ('Vendor net earnings',totals.net|money),('Outstanding vendor liabilities',totals.liability|money)]) }}
     {{ metrics([('Total vendors',vendors|length),('Approved settlements',totals.approved),
                 ('Completed settlements',totals.completed),('Pending withdrawal requests',totals.pending)]) }}
-    <section class="panel">
+    <section class="panel" id="accumulation">
       <div class="section-head">
         <div><h2>Vendor weekly accumulation</h2><p>Period ending {{ period }} · West Africa Time</p></div>
         <div class="actions">
@@ -142,7 +145,7 @@
     </details>
     {% endfor %}
 
-    <section class="panel">
+    <section class="panel" id="reports">
       <h2>Compare settlement periods</h2>
       <div class="scroll"><table>
         <thead><tr><th>Friday</th><th>Gross sales</th><th>School commission</th><th>Vendor net</th></tr></thead>
@@ -153,7 +156,7 @@
       </table></div>
     </section>
 
-    <section class="panel">
+    <section class="panel" id="settings">
       <h2>Commission and settlement settings</h2>
       <form class="filters" method="post" action="{{ url_for('action') }}">
         <input type="hidden" name="csrf" value="{{ session.csrf }}">
@@ -174,7 +177,7 @@
       {{ metrics([('Current week gross sales',current_wallet.gross|money),('Estimated institution commission',current_wallet.commission|money),
                   ('Estimated net earnings',current_wallet.net|money),
                   ('Total withdrawn',history.get(row.vendor.id,[])|selectattr('status','equalto','Completed')|sum(attribute='net')|money)]) }}
-      <section class="panel">
+      <section class="panel" id="wallet">
         <h2>{{ 'Your weekly settlement is ready.' if friday and row.settlement and row.status != 'Completed' else 'Weekly accumulation' }}</h2>
         <p>Period ending {{ period }} · {{ row.rate|percent }} commission · {{ row.status }}</p>
         {% if not row.settlement %}
@@ -187,7 +190,7 @@
         {{ statement_actions(row.settlement) }}
         {% if row.status in ['Accumulating','Pending review','Rejected'] %}<p>Withdrawal opens on Friday after institution approval.</p>{% endif %}
       </section>
-      <section class="panel">
+      <section class="panel" id="history">
         <h2>Previous settlements</h2>
         <div class="scroll"><table>
           <thead><tr><th>Friday</th><th>Gross</th><th>Rate</th><th>Commission</th><th>Net</th><th>Status</th><th>Action</th></tr></thead>
@@ -201,8 +204,26 @@
     {% endfor %}
 
   {% else %}
+    <section class="panel" id="marketplace">
+      <div class="section-head"><div><h2>Shop campus vendors</h2><p>Choose an item to make a simulated payment.</p></div></div>
+      <div class="catalog">
+      {% for product_id, vendor, name, description, price in catalog %}
+        <article class="product">
+          <span class="eyebrow">{{ vendors[vendor - 1].name }}</span>
+          <h3>{{ name }}</h3><p>{{ description }}</p>
+          <form method="post" action="{{ url_for('action') }}">
+            <input type="hidden" name="csrf" value="{{ session.csrf }}">
+            <input type="hidden" name="operation" value="pay">
+            <input type="hidden" name="payment_key" value="{{ payment_key }}{{ '%02x' % product_id }}">
+            <input type="hidden" name="product" value="{{ product_id }}">
+            <strong>{{ price|money }}</strong><button>Buy</button>
+          </form>
+        </article>
+      {% endfor %}
+      </div>
+    </section>
     <section class="panel">
-      <h2>Pay a vendor</h2>
+      <h2>Pay a vendor directly</h2>
       <p>Signed in for this demo as {{ actor }}.</p>
       <form class="filters" method="post" action="{{ url_for('action') }}">
         <input type="hidden" name="csrf" value="{{ session.csrf }}">
@@ -215,13 +236,13 @@
         <button>Simulate payment</button>
       </form>
     </section>
-    <section class="panel">
+    <section class="panel" id="receipts">
       <h2>Payment receipts</h2>
       <div class="scroll"><table>
-        <thead><tr><th>Reference</th><th>Vendor</th><th>Paid (WAT)</th><th>Gross amount</th><th>Settlement Friday</th><th>Status</th></tr></thead>
-        <tbody>{% for item in payments %}<tr><td>{{ item.ref }}</td><td>{{ item.name }}</td><td>{{ item.paid[:16]|replace('T',' ') }}</td>
+        <thead><tr><th>Reference</th><th>Vendor</th><th>Purchase</th><th>Paid (WAT)</th><th>Gross amount</th><th>Settlement Friday</th><th>Status</th></tr></thead>
+        <tbody>{% for item in payments %}<tr><td>{{ item.ref }}</td><td>{{ item.name }}</td><td>{{ item.description }}</td><td>{{ item.paid[:16]|replace('T',' ') }}</td>
           <td>{{ item.amount|money }}</td><td>{{ item.period }}</td><td>{{ 'Reversed' if item.reversed else 'Paid' }}</td></tr>
-        {% else %}<tr><td colspan="6">No payments yet.</td></tr>{% endfor %}</tbody>
+        {% else %}<tr><td colspan="7">No payments yet.</td></tr>{% endfor %}</tbody>
       </table></div>
     </section>
   {% endif %}

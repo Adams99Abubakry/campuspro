@@ -4,6 +4,8 @@ import io
 import os
 import secrets
 import sqlite3
+
+import click
 from datetime import date, datetime, time, timedelta
 from hashlib import sha256
 from decimal import Decimal, InvalidOperation
@@ -11,6 +13,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from flask import Flask, Response, abort, flash, g, redirect, render_template, request, session, url_for
+from werkzeug.security import check_password_hash, generate_password_hash
+
 from reportlab.lib.pagesizes import landscape, A4
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
 
@@ -18,11 +22,36 @@ app = Flask(__name__, instance_relative_config=True)
 Path(app.instance_path).mkdir(exist_ok=True)
 app.config.update(DATABASE=os.getenv("CAMPUSPRO_DB", str(Path(app.instance_path) / "campuspro.sqlite")),
                   SECRET_KEY=os.getenv("CAMPUSPRO_SECRET") or secrets.token_hex(32))
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax',
+                  SESSION_COOKIE_SECURE=os.getenv('CAMPUSPRO_SECURE_COOKIE') == '1')
 LAGOS = ZoneInfo("Africa/Lagos")
+
+DEMO_PASSWORD = 'CampusDemo26!'
+DEMO_ACCOUNTS = (
+    ('student@demo.campuspro.app', 'Amina Bello', 'student', None),
+    ('vendor@demo.campuspro.app', 'Campus Kitchen', 'vendor', 1),
+    ('admin@demo.campuspro.app', 'Campus Finance', 'admin', None),
+)
+CATALOG = (
+    (1, 1, 'Jollof rice and chicken', 'Fresh lunch from Campus Kitchen', 350000),
+    (2, 1, 'Classic breakfast wrap', 'Egg, vegetables, and a soft tortilla', 220000),
+    (3, 2, 'Assignment print bundle', 'Twenty black-and-white A4 pages', 150000),
+    (4, 3, 'Campus study notebook', 'A ruled notebook for lectures and study', 280000),
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS vendors (
     id INTEGER PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS accounts (
+    id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('student','vendor','admin')),
+    vendor INTEGER REFERENCES vendors(id), password_hash TEXT NOT NULL,
+    CHECK ((role = 'vendor' AND vendor IS NOT NULL) OR (role <> 'vendor' AND vendor IS NULL))
+);
+CREATE TABLE IF NOT EXISTS purchases (
+    ref TEXT PRIMARY KEY REFERENCES sales(ref), account INTEGER NOT NULL REFERENCES accounts(id),
+    description TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS settings (
     id INTEGER PRIMARY KEY CHECK(id=1), close TEXT NOT NULL
@@ -188,30 +217,94 @@ def protect_forms():
         session['csrf'] = secrets.token_hex(24)
     if request.method == 'POST' and not hmac.compare_digest(request.form.get('csrf', ''), session['csrf']):
         abort(403)
+    account_id = session.get('account')
+    g.account = db().execute('SELECT * FROM accounts WHERE id=?', (account_id,)).fetchone() if account_id else None
 
 
 def actor():
-    return session.get('actor', 'Demo Administrator')
+    return g.account['name']
 
 
 def vendor_id():
-    return session.get('vendor', 1)
+    return g.account['vendor']
 
 
-@app.post('/demo-role')
-def demo_role():
-    role = request.form.get('role')
-    if role not in {'admin', 'vendor', 'student'}:
-        abort(400)
-    session['role'] = role
-    session['actor'] = request.form.get('name', '').strip()[:120] or {
-        'admin': 'Demo Administrator', 'student': 'Demo Student', 'vendor': 'Demo Vendor'
-    }[role]
-    if role == 'vendor':
-        session['vendor'] = request.form.get('vendor', type=int) or 1
-        if not db().execute('SELECT id FROM vendors WHERE id=?', (vendor_id(),)).fetchone():
-            session['vendor'] = 1
-    return redirect(url_for('dashboard'))
+@app.get('/')
+def landing():
+    return render_template('landing.html')
+
+
+@app.route('/login', methods=['GET', 'POST'])
+def login():
+    demo_accounts = [row for row in DEMO_ACCOUNTS if db().execute(
+        'SELECT 1 FROM accounts WHERE email=?', (row[0],)).fetchone()]
+    selected_demo = next((row for row in demo_accounts if row[2] == request.args.get('demo')), None)
+    if request.method == 'POST':
+        email = request.form.get('email', '').strip().lower()[:254]
+        password = request.form.get('password', '')
+        account = db().execute('SELECT * FROM accounts WHERE email=?', (email,)).fetchone()
+        if account and len(password) <= 256 and check_password_hash(account['password_hash'], password):
+            session.clear()
+            session['account'] = account['id']
+            return redirect(url_for('dashboard'))
+        flash('The email or password is incorrect.', 'error')
+    return render_template('login.html', demo_accounts=demo_accounts,
+                           selected_demo=selected_demo, demo_password=DEMO_PASSWORD)
+
+
+@app.post('/logout')
+def logout():
+    session.clear()
+    return redirect(url_for('landing'))
+
+
+@app.cli.command('create-account')
+@click.option('--email', prompt=True)
+@click.option('--name', prompt=True)
+@click.option('--role', type=click.Choice(['student', 'vendor', 'admin']), prompt=True)
+@click.option('--vendor', type=int)
+@click.password_option()
+def create_account(email, name, role, vendor, password):
+    """Provision an individual account without shared demo credentials."""
+    if '@' not in email or len(email) > 254 or not name.strip() or len(name) > 120:
+        raise click.ClickException('Enter a valid email and display name.')
+    if not 12 <= len(password) <= 256:
+        raise click.ClickException('Use a password between 12 and 256 characters.')
+    if (role == 'vendor') != (vendor is not None):
+        raise click.ClickException('Specify --vendor only for vendor accounts.')
+    try:
+        with db() as connection:
+            connection.execute('INSERT INTO accounts(email,name,role,vendor,password_hash) VALUES (?,?,?,?,?)',
+                               (email.strip().lower(), name.strip(), role, vendor, generate_password_hash(password)))
+    except sqlite3.IntegrityError:
+        raise click.ClickException('This email already exists or the selected vendor does not exist.') from None
+    click.echo('Account created.')
+
+
+@app.cli.command('demo-accounts')
+@click.option('--sample-data', is_flag=True, help='Create example sales for the open period once.')
+def demo_accounts_command(sample_data):
+    """Create three demo accounts and optionally add example sales."""
+    with db() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        for email, name, role, vendor in DEMO_ACCOUNTS:
+            connection.execute('INSERT OR IGNORE INTO accounts(email,name,role,vendor,password_hash) VALUES (?,?,?,?,?)',
+                               (email, name, role, vendor, generate_password_hash(DEMO_PASSWORD)))
+        if sample_data:
+            at = now()
+            period = current_period(at)
+            ensure_period(period)
+            student_id = connection.execute('SELECT id FROM accounts WHERE email=?',
+                                            (DEMO_ACCOUNTS[0][0],)).fetchone()['id']
+            examples = [(1, 3_800_000), (2, 2_450_000), (3, 1_275_000), (1, 620_000)]
+            for index, (vendor, amount) in enumerate(examples, 1):
+                ref = f'CP-SAMPLE-{index:02}'
+                result = connection.execute('INSERT OR IGNORE INTO sales VALUES (?,?,?,?,?,?)',
+                                            (ref, vendor, DEMO_ACCOUNTS[0][1], amount, at.isoformat(), period))
+                if result.rowcount:
+                    connection.execute('INSERT INTO purchases VALUES (?,?,?)',
+                                       (ref, student_id, 'Sample campus payment'))
+    click.echo('Demo accounts ready.')
 
 
 def eligible_to_generate(period, at):
@@ -263,7 +356,9 @@ def complete(settlement, at):
 
 @app.post('/action')
 def action():
-    role = session.get('role', 'admin')
+    if not g.account:
+        abort(403)
+    role = g.account['role']
     operation = request.form.get('operation')
     period = selected_period(now(), request.form.get('period'))
     try:
@@ -271,18 +366,28 @@ def action():
             connection.execute('BEGIN IMMEDIATE')
             at = now()
             if operation == 'pay' and role == 'student':
-                amount = amount_in_minor_units(request.form.get('amount', ''), 100_000_000_00)
-                vendor = request.form.get('vendor', type=int)
+                product_id = request.form.get('product', type=int)
+                if product_id is None:
+                    amount = amount_in_minor_units(request.form.get('amount', ''), 100_000_000_00)
+                    vendor = request.form.get('vendor', type=int)
+                    description = 'Vendor payment'
+                else:
+                    product = next((item for item in CATALOG if item[0] == product_id), None)
+                    if product is None:
+                        abort(400)
+                    _, vendor, description, _, amount = product
                 if not amount or not connection.execute('SELECT id FROM vendors WHERE id=?', (vendor,)).fetchone():
                     raise ValueError('Select a vendor and enter a positive amount.')
                 period = current_period(at)
                 ensure_period(period)
                 payment_key = request.form.get('payment_key', '')
-                if len(payment_key) != 32:
+                if len(payment_key) not in (32, 34):
                     raise ValueError('Reload the payment form and try again.')
                 ref = 'CP-' + sha256(f"{session['csrf']}:{payment_key}".encode()).hexdigest()[:24].upper()
                 connection.execute('INSERT INTO sales VALUES (?,?,?,?,?,?)',
                                    (ref, vendor, actor(), amount, at.isoformat(), period))
+                connection.execute('INSERT INTO purchases VALUES (?,?,?)',
+                                   (ref, g.account['id'], description))
                 flash(f'Payment recorded. Reference {ref}.')
             elif operation == 'settings' and role == 'admin':
                 open_period = current_period(at)
@@ -345,10 +450,12 @@ def action():
     return redirect(url_for('dashboard', period=period))
 
 
-@app.get('/')
+@app.get('/dashboard')
 def dashboard():
+    if not g.account:
+        return redirect(url_for('login'))
     at = now()
-    role = session.get('role', 'admin')
+    role = g.account['role']
     open_period = current_period(at)
     period = selected_period(at, request.args.get('period'))
     if role == 'vendor':
@@ -394,9 +501,10 @@ def dashboard():
                 and (not (start or end) or row['visible_items'])]
     else:
         payments = db().execute("""
-            SELECT s.*,v.name,r.created AS reversed FROM sales s JOIN vendors v ON s.vendor=v.id
-            LEFT JOIN reversals r USING(ref) WHERE student=? ORDER BY paid DESC
-            """, (actor(),)).fetchall()
+            SELECT s.*,v.name,p.description,r.created AS reversed FROM purchases p
+            JOIN sales s USING(ref) JOIN vendors v ON s.vendor=v.id
+            LEFT JOIN reversals r USING(ref) WHERE p.account=? ORDER BY paid DESC
+            """, (g.account['id'],)).fetchall()
         rows = []
     close = db().execute('SELECT close FROM periods WHERE friday=?', (open_period,)).fetchone()
     if close is None:
@@ -415,7 +523,7 @@ def dashboard():
                            active_rate=rate_for(open_period), statuses=statuses, vendors=all_vendors,
                            history=history, payments=payments, friday=at.weekday() == 4,
                            can_generate=eligible_to_generate(period, at), vendor_id=vendor_id(),
-                           comparison=comparison, payment_key=secrets.token_hex(16),
+                           comparison=comparison, payment_key=secrets.token_hex(16), catalog=CATALOG,
                            current_wallet=next(row for row in values_for(open_period)
                                                if row['vendor']['id'] == vendor_id())
                            if role == 'vendor' else None)
@@ -423,7 +531,7 @@ def dashboard():
 
 @app.get('/report/<kind>')
 def report(kind):
-    if session.get('role', 'admin') != 'admin':
+    if not g.account or g.account['role'] != 'admin':
         abort(403)
     period = selected_period(now(), request.args.get('period'))
     table = [['Vendor', 'ID', 'Gross (NGN)', 'Rate', 'Commission (NGN)', 'Net (NGN)', 'Status']]
@@ -436,8 +544,8 @@ def report(kind):
         content, mimetype = buffer.getvalue(), 'text/csv'
     elif kind == 'pdf':
         buffer = io.BytesIO()
-        document = SimpleDocTemplate(buffer, pagesize=landscape(A4), title=f'CampusPro settlements {period}')
-        title = Table([[f'CampusPro weekly settlements | Friday {period}']])
+        document = SimpleDocTemplate(buffer, pagesize=landscape(A4), title=f'QuadTally settlements {period}')
+        title = Table([[f'QuadTally weekly settlements | Friday {period}']])
         report_table = Table(table, repeatRows=1)
         report_table.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), '#e6edff'),
                                           ('BOTTOMPADDING', (0, 0), (-1, -1), 8)]))
