@@ -1,0 +1,51 @@
+{% extends 'pilot_base.html' %}
+{% block title %}Vendor workspace · QuadTally{% endblock %}
+{% block navigation %}<a href="#catalogue">Catalogue</a><a href="#sales">Sales</a><a href="#payouts">Withdrawals</a><a href="#cases">Compliance</a>{% endblock %}
+{% block content %}
+<section class="pilot-heading"><p class="overline">Vendor workspace</p><h1>{{ profile.name }}</h1><p>{{ profile.location or 'Campus location pending' }} · {{ (profile.status or 'pending')|title }}{% if profile.reason %} · {{ profile.reason }}{% endif %}</p></section>
+{% if profile.status == 'approved' %}
+<section class="pilot-card vendor-pay"><div><h2>Official payment QR</h2><p>Show this code at your stand. Students can scan it and pay as guests using the approved catalogue.</p><a class="button" href="{{ url_for('campus.shop',vendor=profile.vendor) }}">View guest catalogue</a></div>
+<img src="{{ url_for('vendor_payment_qr') }}" width="188" height="188" alt="Payment QR for {{ profile.name }}"></section>
+{% else %}<p class="pilot-card">The QR code becomes available after school approval.</p>{% endif %}
+
+<section class="pilot-card" id="catalogue"><h2>Catalogue and prices</h2>
+{% for item in items %}
+<details><summary>{{ item.name }} · {{ item.price|money }}</summary><p>{{ item.description }} · Effective {{ item.effective_at[:16]|replace('T',' ') }} WAT</p>
+<form method="post" class="field-grid"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="price"><input name="item" type="hidden" value="{{ item.id }}">
+<label>Proposed price (₦)<input type="number" name="price" min="0.01" step="0.01" required></label><label>Reason<input name="reason" maxlength="400" required></label><div><button>Request price change</button></div></form></details>
+{% else %}<p>No approved items yet.</p>{% endfor %}
+{% if profile.status in ['approved','pending'] %}
+<details><summary>Submit a new item</summary>
+<form method="post" class="field-grid"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="price">
+<label>Item name<input name="name" maxlength="80" required></label><label>Proposed price (₦)<input type="number" name="price" min="0.01" step="0.01" required></label>
+<label>Description<input name="description" maxlength="240"></label><label>Reason<input name="reason" maxlength="400" required></label><div><button>Submit for school approval</button></div></form></details>
+{% endif %}
+<h3>Price request history</h3>
+{% for item in requests %}<p>{{ item.name }} · {% if item.previous_price is not none %}{{ item.previous_price|money }} → {% endif %}{{ item.price|money }} · <strong>{{ item.status|title }}</strong>{% if item.decision_reason %} · {{ item.decision_reason }}{% endif %}</p>{% else %}<p>No price requests yet.</p>{% endfor %}
+</section>
+
+<section class="pilot-card" id="sales"><div class="pilot-actions"><h2>Confirmed sales</h2><output id="sales-update" aria-live="polite" data-endpoint="{{ url_for('campus.vendor_status') }}" data-reference="{{ sales[0].ref if sales else '' }}"></output><a href="{{ url_for('campus.vendor_portal') }}#sales">Refresh</a></div>
+<div class="scroll"><table><thead><tr><th>Item</th><th>Gross</th><th>Vendor share</th><th>Confirmed (WAT)</th><th>Reference</th></tr></thead><tbody>
+{% for sale in sales %}<tr><td>{{ sale.item_name }} × {{ sale.quantity }}</td><td>{{ sale.gross|money }}</td><td>{{ sale.vendor_share|money }}</td><td>{{ sale.earned_at[:16]|replace('T',' ') }}</td><td>{{ sale.ref }}</td></tr>
+{% else %}<tr><td colspan="5">No confirmed payments yet.</td></tr>{% endfor %}
+</tbody></table></div></section>
+
+<section class="pilot-card" id="payouts"><h2>Friday withdrawals</h2><p>Current eligible balance <strong>{{ eligible|money }}</strong>{% if last4 %} · Registered account ending {{ last4 }}{% endif %}</p>
+{% if friday and profile.status == 'approved' and profile.bank_verified and eligible %}
+<form method="post" class="field-grid"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="withdraw">
+<label>Amount (₦)<input type="number" name="amount" min="0.01" step="0.01" required></label><label>Last four digits of beneficiary account<input name="bank_confirm" inputmode="numeric" pattern="[0-9]{4}" required></label><div><button>Request withdrawal</button></div></form>
+{% else %}<p>Submit a request on Friday after the school has approved your beneficiary and you have eligible earnings.</p>{% endif %}
+<div class="scroll"><table><thead><tr><th>Amount</th><th>Status</th><th>Requested (WAT)</th><th>School decision</th><th>Provider reference</th></tr></thead><tbody>
+{% for payout in payouts %}<tr><td>{{ payout.amount|money }}</td><td>{{ payout.status|title }}</td><td>{{ payout.requested_at[:16]|replace('T',' ') }}</td><td>{{ payout.reason }}</td><td>{{ payout.provider_id or 'Pending' }}</td></tr>
+{% else %}<tr><td colspan="5">No withdrawal requests yet.</td></tr>{% endfor %}</tbody></table></div>
+</section>
+
+<section id="cases" class="pilot-card"><h2>Complaints and decisions</h2>
+{% for case in cases %}<details><summary>{{ case.kind }} · {{ case.status|title }}</summary><p>{{ case.description }}</p>{% if case.response %}<p>Your response · {{ case.response }}</p>{% endif %}{% if case.decision %}<p>School decision · {{ case.decision }}</p>{% endif %}
+{% if case.status == 'open' %}<form method="post" class="stack"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="respond"><input name="id" type="hidden" value="{{ case.id }}"><label>Your response<textarea name="response" maxlength="1200" required></textarea></label><button>Submit response</button></form>{% endif %}</details>
+{% else %}<p>No complaints recorded.</p>{% endfor %}
+{% for action in actions %}<details><summary>{{ action.kind|title }} · {{ action.status|title }}</summary><p>{{ action.rule }} · {{ action.reason }}</p><p>{{ action.evidence }}</p>{% if action.review_reason %}<p>{{ action.review_reason }}</p>{% endif %}
+{% if action.status == 'active' %}<form method="post" class="stack"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="appeal"><input name="id" type="hidden" value="{{ action.id }}"><label>Reason for appeal<textarea name="response" maxlength="1200" required></textarea></label><button>Submit appeal</button></form>{% endif %}</details>{% endfor %}
+</section>
+<script src="{{ url_for('static',filename='sales-status.js') }}" defer></script>
+{% endblock %}

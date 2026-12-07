@@ -1,0 +1,19 @@
+{% extends 'pilot_base.html' %}
+{% block title %}{{ shop.name if shop else 'Campus vendors' }} · QuadTally{% endblock %}
+{% block content %}
+{% if shop %}
+<section class="pilot-heading"><p class="overline">Verified vendor</p><h1>{{ shop.name }}</h1><p>{{ shop.category }} · {{ shop.location }}{% if shop.hours %} · {{ shop.hours }}{% endif %}</p><a class="underlink" href="{{ url_for('campus.complain', vendor=shop.id) }}">Report a problem</a></section>
+<div class="shop-grid">
+{% for item in items %}
+<article class="pilot-card"><h2>{{ item.name }}</h2><p>{{ item.description }}</p>
+<form method="post" class="stack"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="item" type="hidden" value="{{ item.id }}"><input name="revision" type="hidden" value="{{ item.revision }}"><input name="quote_nonce" type="hidden" value="{{ quote_nonce }}">
+<label>Quantity <input name="quantity" type="number" min="1" max="99" value="1" required inputmode="numeric"></label><strong>{{ item.price|money }} each</strong><button>Review total</button></form></article>
+{% else %}<p class="pilot-card">This vendor has no approved items available.</p>{% endfor %}
+</div>
+{% else %}
+<section class="pilot-heading"><p class="overline">Campus marketplace</p><h1>Find an approved vendor</h1><p>Open a vendor’s catalogue to check prices or start a guest payment.</p></section>
+<div class="shop-grid">{% for shop in shops %}
+<article class="pilot-card"><p class="overline">{{ shop.category }}</p><h2>{{ shop.name }}</h2><p>{{ shop.location }}</p><a class="button" href="{{ url_for('campus.shop',vendor=shop.id) }}">View catalogue</a></article>
+{% else %}<p class="pilot-card">No vendors have been approved for this pilot yet.</p>{% endfor %}</div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,15 @@
+{% extends 'pilot_base.html' %}
+{% block title %}Report a problem · QuadTally{% endblock %}
+{% block content %}
+<section class="pilot-card focused">
+<p class="overline">Campus support</p><h1>Report a problem</h1><p>{{ shop.name }} · {{ shop.location }}</p>
+{% if case %}<p role="status">Report received. Keep your case reference <strong>{{ case }}</strong>.</p>
+{% else %}
+<form class="stack" method="post"><input name="csrf" type="hidden" value="{{ session.csrf }}">
+<input name="ref" type="hidden" value="{{ ref }}"><input name="website" type="hidden" value="">
+<label>What happened?<select name="kind" required>{% for kind in kinds %}<option>{{ kind }}</option>{% endfor %}</select></label>
+<label>What should the school review?<textarea name="description" maxlength="1200" required></textarea></label>
+<p>Leave out passwords, bank details and card information. The school will review the report and give the vendor an opportunity to respond.</p><button>Send report</button></form>
+{% endif %}
+</section>
+{% endblock %}

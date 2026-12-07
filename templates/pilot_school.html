@@ -1,0 +1,71 @@
+{% extends 'pilot_base.html' %}
+{% block title %}School operations · QuadTally{% endblock %}
+{% block navigation %}<a href="#collections">Collections</a><a href="#approvals">Approvals</a><a href="#payout-queue">Withdrawals</a><a href="#compliance">Compliance</a>{% endblock %}
+{% macro reason_form(operation, id, options) %}
+<form method="post" class="field-grid"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="{{ operation }}"><input name="id" type="hidden" value="{{ id }}">
+{% if options %}<label>Decision<select name="decision">{% for option in options %}<option value="{{ option }}">{{ option|title }}</option>{% endfor %}</select></label>{% endif %}
+<label>Reason<input name="reason" maxlength="500" required></label><div><button>Record decision</button></div></form>
+{% endmacro %}
+{% block content %}
+<section class="pilot-heading"><p class="overline">Institution workspace</p><h1>School operations</h1><p>Review collections, catalogue requests, compliance cases and Friday withdrawals.</p></section>
+<section class="pilot-card" id="collections"><h2>Verified collections</h2>
+<div class="pilot-metrics">{% for label,value in [('Gross sales',totals.gross),('Vendor earnings',totals.vendor_share),('School commission',totals.school_share),('Collection fees recorded',totals.fees),('Provider net recorded',totals.provider_net)] %}<div><span>{{ label }}</span><strong>{{ value|money }}</strong></div>{% endfor %}</div>
+<p>{{ totals.unreconciled }} payments awaiting provider net reconciliation. School money after recorded collection fees · {{ (totals.school_share-totals.fees)|money }}.</p>
+<form class="field-grid" method="get">
+<label>From<input type="date" name="start" value="{{ request.args.get('start','') }}"></label><label>Through<input type="date" name="end" value="{{ request.args.get('end','') }}"></label>
+<label>Vendor<select name="vendor"><option value="">All vendors</option>{% for vendor in vendors %}<option value="{{ vendor.id }}" {% if request.args.get('vendor') == vendor.id|string %}selected{% endif %}>{{ vendor.name }}</option>{% endfor %}</select></label>
+<label>Category<select name="category"><option value="">All categories</option>{% for category in vendors|map(attribute='category')|unique %}<option {% if request.args.get('category') == category %}selected{% endif %}>{{ category }}</option>{% endfor %}</select></label><label>Group sales by<select name="group">{% for group in ['day','week','month'] %}<option {% if request.args.get('group','day') == group %}selected{% endif %}>{{ group }}</option>{% endfor %}</select></label><div><button>Apply filters</button></div></form>
+<div class="pilot-actions">{% for format in ['csv','xlsx','pdf'] %}<a href="{{ url_for('campus.export',format=format,start=request.args.get('start'),end=request.args.get('end'),vendor=request.args.get('vendor'),category=request.args.get('category')) }}">Download {{ format|upper }}</a>{% endfor %}</div>
+<div class="scroll"><table><thead><tr><th>Reference</th><th>Vendor</th><th>Item</th><th>Gross</th><th>Vendor</th><th>School</th><th>Fee</th><th>Provider net</th><th>Confirmed (WAT)</th></tr></thead><tbody>
+{% for sale in sales %}<tr><td>{{ sale.ref }}</td><td>{{ sale.name }}</td><td>{{ sale.item_name }} × {{ sale.quantity }}</td><td>{{ sale.gross|money }}</td><td>{{ sale.vendor_share|money }}</td><td>{{ sale.school_share|money }}</td><td>{{ sale.fees|money if sale.fees is not none else 'Pending' }}</td><td>{{ sale.provider_net|money if sale.provider_net is not none else 'Pending' }}</td><td>{{ sale.earned_at[:16]|replace('T',' ') }}</td></tr>
+{% else %}<tr><td colspan="9">No confirmed sales for these filters.</td></tr>{% endfor %}</tbody></table></div>
+{% if not sandbox and member.role in ['super','bursar'] %}
+<form method="post" class="field-grid"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="reconcile_collection"><label>Confirmed payment reference<input name="id" required></label><div><button>Check provider settlement</button></div></form>
+{% endif %}
+<div class="insights-grid">
+<div><h3>Sales by {{ request.args.get('group','day') if request.args.get('group') in ['week','month'] else 'day' }}</h3>{% for day,value in days %}<p>{{ day }} · {{ value|money }}</p>{% else %}<p>No daily totals yet.</p>{% endfor %}</div>
+<div><h3>Top items</h3>{% for item,count in products[:8] %}<p>{{ item }} · {{ count }}</p>{% else %}<p>No items sold yet.</p>{% endfor %}</div>
+<div><h3>Payment methods</h3>{% for method,count in methods %}<p>{{ method }} · {{ count }}</p>{% else %}<p>No confirmed methods yet.</p>{% endfor %}
+<h3>Checkout outcomes</h3>{% for stat in stats %}<p>{{ stat.status|title }} · {{ stat.count }}</p>{% else %}<p>No checkout attempts yet.</p>{% endfor %}</div>
+</div>
+</section>
+
+<section class="pilot-card" id="approvals"><h2>Vendor onboarding</h2>
+{% for vendor in vendors %}<details><summary>{{ vendor.name }} · {{ vendor.status|title }}</summary><p>{{ vendor.category }} · {{ vendor.location }} · {{ vendor.hours }}</p><p>{{ vendor.representative }} · {{ vendor.contact }} · Bank code {{ vendor.bank_code }}</p><p>Accepted {{ vendor.accepted_at[:16]|replace('T',' ') }} WAT {{ vendor.reason }}</p>
+{% if member.role == 'super' and vendor.status in ['pending','rejected'] %}{{ reason_form('vendor',vendor.id,['approve','reject']) }}{% endif %}</details>{% else %}<p>No vendor applications yet.</p>{% endfor %}
+<h2>Catalogue and price requests</h2>
+{% for item in prices %}<details><summary>{{ item.vendor_name }} · {{ item.name }} · {{ item.status|title }}</summary><p>{% if item.previous_price is not none %}{{ item.previous_price|money }} → {% endif %}{{ item.price|money }} · {{ item.reason }}</p><p>Requested by account {{ item.requested_by }} at {{ item.requested_at[:16]|replace('T',' ') }} WAT{% if item.reviewed_by %} · Reviewed by account {{ item.reviewed_by }} at {{ item.reviewed_at[:16]|replace('T',' ') }} WAT · {{ item.decision_reason }}{% endif %}</p>
+{% if member.role == 'super' and item.status == 'pending' %}{{ reason_form('price',item.id,['approve','reject']) }}{% endif %}</details>{% else %}<p>No price requests yet.</p>{% endfor %}</section>
+
+<section class="pilot-card" id="payout-queue"><h2>Friday withdrawal requests</h2>
+{% for payout in payouts %}<details><summary>{{ payout.name }} · {{ payout.amount|money }} · {{ payout.status|title }}</summary>
+<p>Requested {{ payout.requested_at[:16]|replace('T',' ') }} WAT · {{ payout.reason }}{% if payout.provider_id %} · Transfer {{ payout.provider_id }}{% endif %}{% if payout.provider_fee is not none %} · Fee {{ payout.provider_fee|money }}{% endif %}</p>
+{% if payout.status in ['requested','hold','second approval'] %}{{ reason_form('payout',payout.id,['approve','hold','reject']) }}{% endif %}
+{% if member.role in ['super','bursar'] and (payout.status == 'approved' or not sandbox and payout.status in ['submitting','processing','paid']) %}
+<form method="post" class="pilot-actions"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="{{ 'send' if payout.status == 'approved' else 'reconcile' }}"><input name="id" type="hidden" value="{{ payout.id }}"><button>{{ 'Initiate payout' if payout.status == 'approved' else 'Reconcile provider transfer' }}</button></form>{% endif %}</details>
+{% else %}<p>No withdrawal requests yet.</p>{% endfor %}</section>
+
+<section class="pilot-card" id="compliance"><h2>Compliance and disputes</h2>
+<h3>Vendor activity indicators</h3>
+{% for name,current,previous in indicators %}<p>{{ name }} · {{ current }} confirmed sales in the last seven days, down from {{ previous }} the week before. Review the change with the vendor.</p>{% else %}<p>No unusual drops in recent recorded sales.</p>{% endfor %}
+{% for case in cases %}<details><summary>{{ case.name }} · {{ case.kind }} · {{ case.status|title }}</summary><p>{{ case.description }}</p>{% if case.ref %}<p>Payment reference · {{ case.ref }}</p>{% endif %}{% if case.response %}<p>Vendor response · {{ case.response }}</p>{% endif %}{% if case.decision %}<p>Decision · {{ case.decision }}</p>{% endif %}
+{% if member.role in ['super','approver'] and case.status != 'closed' %}
+{{ reason_form('case_decide',case.id,[]) }}
+{% if case.response %}<form method="post" class="field-grid"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="case_action"><input name="id" type="hidden" value="{{ case.id }}">
+<label>Action<select name="kind"><option value="warning">Warning</option><option value="hold">Settlement hold</option><option value="suspend">Suspend new sales</option><option value="retraining">Retraining</option></select></label><label>Policy rule<input name="rule" maxlength="300" required></label><label>Evidence<input name="evidence" maxlength="500" required></label><label>Reason<input name="reason" maxlength="500" required></label><div><button>Record enforcement action</button></div></form>{% endif %}{% endif %}</details>{% else %}<p>No complaints recorded.</p>{% endfor %}
+{% for action in actions %}<details><summary>{{ action.name }} · {{ action.kind|title }} · {{ action.status|title }}</summary><p>{{ action.reason }} · {{ action.rule }} · {{ action.evidence }}</p>{% if action.appeal %}<p>Appeal · {{ action.appeal }}</p>{% endif %}{% if action.review_reason %}<p>Review decision · {{ action.review_reason }}</p>{% endif %}
+{% if member.role in ['super','approver'] and action.status in ['active','appealed','upheld'] %}{{ reason_form('appeal',action.id,['lift','uphold']) }}{% endif %}</details>{% endfor %}
+</section>
+
+<section class="pilot-card"><h2>Refunds and adjustments</h2>
+{% if sandbox and member.role in ['super','bursar'] %}
+<form class="field-grid" method="post"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="adjust">
+<label>Payment reference<input name="id" required></label><label>Type<select name="kind"><option value="refund">Refund</option><option value="reversal">Reversal</option><option value="chargeback">Chargeback</option></select></label><label>Amount (₦)<input name="amount" type="number" min="0.01" step="0.01" required></label><label>Evidence reference<input name="evidence" maxlength="300" required></label><label>Reason<input name="reason" maxlength="500" required></label><div><button>Record sandbox adjustment</button></div></form>
+{% endif %}
+{% for item in adjustments %}<p>{{ item.ref }} · {{ item.kind|title }} · {{ item.amount|money }} · {{ item.reason }}</p>{% else %}<p>No adjustments recorded.</p>{% endfor %}</section>
+
+<section class="pilot-card"><h2>Proposed monthly technology fees</h2><p>Planning estimates pending school approval. No subscription is charged or deducted here.</p>
+<div class="scroll"><table><thead><tr><th>Vendor</th><th>Month-to-date vendor earnings</th><th>Illustrative fee</th></tr></thead><tbody>{% for vendor,earnings,fee in subscriptions %}<tr><td>{{ vendor.name }}</td><td>{{ earnings|money }}</td><td>{{ fee|money }}</td></tr>{% endfor %}</tbody></table></div></section>
+<section class="pilot-card"><h2>Audit trail</h2><div class="scroll"><table><thead><tr><th>Time (WAT)</th><th>Actor</th><th>Action</th><th>Reference</th><th>Detail</th></tr></thead><tbody>
+{% for event in events %}<tr><td>{{ event.happened_at[:16]|replace('T',' ') }}</td><td>{{ event.actor or 'System / guest' }}</td><td>{{ event.action|replace('_',' ') }}</td><td>{{ event.subject }}</td><td>{{ event.detail }}</td></tr>{% else %}<tr><td colspan="5">No events recorded.</td></tr>{% endfor %}</tbody></table></div></section>
+{% endblock %}

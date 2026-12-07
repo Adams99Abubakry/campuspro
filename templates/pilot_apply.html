@@ -1,0 +1,15 @@
+{% extends 'pilot_base.html' %}
+{% block title %}Vendor registration · QuadTally{% endblock %}
+{% block content %}
+<section class="pilot-heading"><p class="overline">Vendor onboarding</p><h1>Register your campus business</h1><p>The school reviews your application, beneficiary and proposed prices before you can accept payments.</p></section>
+<form class="pilot-card field-grid" method="post"><input name="csrf" type="hidden" value="{{ session.csrf }}">
+<label>Business name<input name="name" maxlength="100" required></label><label>Category<input name="category" maxlength="60" required></label>
+<label>Campus location or stand<input name="location" maxlength="150" required></label><label>Operating hours<input name="hours" maxlength="80"></label>
+<label>Authorised representative<input name="representative" maxlength="100" required></label><label>Business contact<input name="contact" maxlength="120" required></label>
+<label>Account email<input type="email" name="email" maxlength="254" autocomplete="username" required></label><label>Password<input type="password" name="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+<label>Bank code<input name="bank_code" inputmode="numeric" pattern="[0-9]{1,6}" {% if sandbox %}value="000" readonly{% endif %} required></label>
+<label>Account number<input name="bank_account" inputmode="numeric" pattern="[0-9]{10}" {% if sandbox %}value="0000000000" readonly{% endif %} required></label>
+<label class="full consent"><input type="checkbox" name="agreement" value="yes" required> I agree to use official checkout and approved prices, follow the Friday settlement schedule, and participate in the school’s complaint and review process. Any subscription requires a separate approved agreement.</label>
+<div class="full"><button>Submit application</button></div>
+</form>
+{% endblock %}

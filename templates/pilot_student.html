@@ -1,0 +1,8 @@
+{% extends 'pilot_base.html' %}
+{% block title %}Purchase history · QuadTally{% endblock %}
+{% block content %}
+<section class="pilot-heading"><p class="overline">Student account</p><h1>Purchase history</h1><p>New payments use guest checkout. Keep your receipt link after paying.</p><a class="button" href="{{ url_for('campus.directory') }}">Find a vendor</a></section>
+<section class="pilot-card"><h2>Previous account receipts</h2><div class="scroll"><table><thead><tr><th>Reference</th><th>Vendor</th><th>Item</th><th>Amount</th><th>Status</th></tr></thead><tbody>
+{% for item in payments %}<tr><td>{{ item.ref }}</td><td>{{ item.name }}</td><td>{{ item.description }}</td><td>{{ item.amount|money }}</td><td>{{ 'Reversed' if item.reversed else 'Paid' }}</td></tr>{% else %}<tr><td colspan="5">No account receipts recorded.</td></tr>{% endfor %}
+</tbody></table></div></section>
+{% endblock %}

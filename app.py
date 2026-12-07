@@ -19,12 +19,16 @@ from zoneinfo import ZoneInfo
 from flask import Flask, Response, abort, flash, g, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from campus import campus, audit as campus_audit, pilot_mode
+from campus_schema import SCHEMA as CAMPUS_SCHEMA
 from blob_database import BlobDatabase, BlobUnavailable, SnapshotConflict
 
 from reportlab.lib.pagesizes import landscape, A4
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
 
 app = Flask(__name__, instance_relative_config=True)
+app.register_blueprint(campus)
+app.config.update(PERMANENT_SESSION_LIFETIME=timedelta(hours=8), MAX_CONTENT_LENGTH=262144)
 app.config.update(DATABASE=os.getenv("CAMPUSPRO_DB", str(Path(app.instance_path) / "campuspro.sqlite")),
                   BLOB_TOKEN=os.getenv("BLOB_READ_WRITE_TOKEN") if os.getenv("CAMPUSPRO_DEMO") == "1" else None,
                   DATABASE_URL=os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL"),
@@ -35,9 +39,13 @@ if os.getenv('VERCEL') == '1' and not (app.config['DATABASE_URL'] or app.config[
     raise RuntimeError('Configure durable PostgreSQL storage or a private demo store.')
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax',
                   SESSION_COOKIE_SECURE=os.getenv('CAMPUSPRO_SECURE_COOKIE') == '1' or os.getenv('VERCEL') == '1')
+if pilot_mode() == 'flutterwave' and (not app.config['DATABASE_URL'] or os.getenv('CAMPUSPRO_DEMO') == '1'):
+    raise RuntimeError('Live operation requires the institution’s PostgreSQL database and private accounts.')
 LAGOS = ZoneInfo("Africa/Lagos")
 
-DEMO_PASSWORD = 'CampusDemo26!'
+DEMO_PASSWORD = os.getenv('CAMPUSPRO_DEMO_PASSWORD') or 'LocalPilotOnly26!'
+DEMO_PASSWORD_VERSION = sha256(DEMO_PASSWORD.encode()).hexdigest()
+DEMO_SESSION_VERSION = hmac.digest(app.secret_key.encode(), DEMO_PASSWORD_VERSION.encode(), 'sha256').hex()
 DEMO_ACCOUNTS = (
     ('student@demo.campuspro.app', 'Amina Bello', 'student', None),
     ('vendor@demo.campuspro.app', 'Campus Kitchen', 'vendor', 1),
@@ -147,14 +155,10 @@ def db():
             g.db.execute('PRAGMA foreign_keys=ON')
             if g.blob_etag is None:
                 g.db.executescript(SCHEMA)
-                try:
-                    seed_demo_accounts()
-                except SnapshotConflict:
-                    g.blob_etag = g.blob_store.load(g.db)
-                    if g.blob_etag is None:
-                        raise
-            # Older snapshots gain the catalog table when a vendor publishes an item.
-            g.db.execute(CATALOG_SCHEMA)
+            g.db.executescript(CAMPUS_SCHEMA)
+            marker = g.db.execute("SELECT value FROM demo_config WHERE key='password_version'").fetchone()
+            if not marker or marker['value'] != DEMO_PASSWORD_VERSION:
+                seed_demo_accounts()
         else:
             Path(app.config['DATABASE']).parent.mkdir(parents=True, exist_ok=True)
             g.db = sqlite3.connect(app.config['DATABASE'], timeout=10)
@@ -283,8 +287,9 @@ def amount_in_minor_units(value, maximum):
 
 @app.template_filter('money')
 def money(value):
-    whole, minor = divmod(value, 100)
-    return f'₦{whole:,}.{minor:02d}'
+    whole, minor = divmod(abs(int(value)), 100)
+    sign = '−' if value < 0 else ''
+    return f'{sign}₦{whole:,}.{minor:02d}'
 
 
 @app.template_filter('percent')
@@ -294,12 +299,22 @@ def percent(value):
 
 @app.before_request
 def protect_forms():
+    if request.endpoint == 'campus.webhook':
+        g.account = None
+        return
     if 'csrf' not in session:
         session['csrf'] = secrets.token_hex(24)
     if request.method == 'POST' and not hmac.compare_digest(request.form.get('csrf', ''), session['csrf']):
         abort(403)
+    if request.endpoint == 'service_worker':
+        return
     account_id = session.get('account')
     g.account = db().execute('SELECT * FROM accounts WHERE id=?', (account_id,)).fetchone() if account_id else None
+    if (g.account and any(g.account['email'] == row[0] for row in DEMO_ACCOUNTS)
+            and session.get('demo_session_version') != DEMO_SESSION_VERSION):
+        session.clear()
+        session['csrf'] = secrets.token_hex(24)
+        g.account = None
 
 
 def actor():
@@ -310,40 +325,87 @@ def vendor_id():
     return g.account['vendor']
 
 
+@app.after_request
+def response_headers(response):
+    response.headers.setdefault('X-Content-Type-Options', 'nosniff')
+    response.headers.setdefault('X-Frame-Options', 'DENY')
+    response.headers.setdefault('Referrer-Policy', 'same-origin')
+    response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+    if request.endpoint and request.endpoint != 'static':
+        response.headers.setdefault('Cache-Control', 'no-store')
+    return response
+
+
 @app.get('/')
 def landing():
-    return render_template('landing.html')
+    return render_template('landing.html', sandbox=pilot_mode() == 'sandbox')
+
+
+@app.get('/service-worker.js')
+def service_worker():
+    return app.send_static_file('pilot-sw.js')
 
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():
-    demo_accounts = [row for row in DEMO_ACCOUNTS if db().execute(
-        'SELECT 1 FROM accounts WHERE email=?', (row[0],)).fetchone()]
-    selected_demo = next((row for row in demo_accounts if row[2] == request.args.get('demo')), None)
     if request.method == 'POST':
+        import pyotp
         email = request.form.get('email', '').strip().lower()[:254]
         password = request.form.get('password', '')
+        key = hmac.digest(app.secret_key.encode(), email.encode(), 'sha256').hex()
+        stamp = now()
+        login_limit = (stamp - timedelta(minutes=15)).isoformat()
+        count = db().execute(
+            'SELECT COUNT(*) AS total FROM security_events WHERE login_key=? AND created_at>? AND success=0',
+            (key, login_limit),
+        ).fetchone()['total']
+        if count >= 8:
+            abort(429, 'Too many sign-in attempts. Try again in 15 minutes.')
         account = db().execute('SELECT * FROM accounts WHERE email=?', (email,)).fetchone()
-        if account and len(password) <= 256 and check_password_hash(account['password_hash'], password):
-            checkout_vendor = session.get('checkout_vendor')
+        valid = bool(account and len(password) <= 256 and check_password_hash(account['password_hash'], password))
+        mfa = False
+        if valid and account['role'] == 'admin':
+            staff = db().execute('SELECT mfa_secret FROM staff_permissions WHERE account=?', (account['id'],)).fetchone()
+            if staff and staff['mfa_secret']:
+                from cryptography.fernet import Fernet
+                secret = Fernet(os.environ['CAMPUS_BANK_ENCRYPTION_KEY'].encode()).decrypt(staff['mfa_secret'].encode()).decode()
+                mfa = pyotp.TOTP(secret).verify(request.form.get('code', ''), valid_window=1)
+                valid = mfa
+            elif pilot_mode() == 'flutterwave':
+                valid = False
+        with write_transaction() as connection:
+            connection.execute('DELETE FROM security_events WHERE created_at<?', ((stamp - timedelta(days=2)).isoformat(),))
+            connection.execute('INSERT INTO security_events VALUES (?,?,?,?)',
+                               (secrets.token_hex(16), key, stamp.isoformat(), int(valid)))
+            if valid:
+                g.account = account
+                campus_audit('signed_in', account['id'])
+            else:
+                campus_audit('sign_in_failed', key[:16])
+        if valid:
             session.clear()
+            session.permanent = True
             session['account'] = account['id']
-            if checkout_vendor and account['role'] == 'student':
-                return redirect(url_for('scan_checkout', vendor=checkout_vendor))
-            return redirect(url_for('dashboard'))
-        flash('The email or password is incorrect.', 'error')
-    return render_template('login.html', demo_accounts=demo_accounts,
-                           selected_demo=selected_demo, demo_password=DEMO_PASSWORD)
+            session['staff_mfa'] = mfa
+            if any(account['email'] == row[0] for row in DEMO_ACCOUNTS):
+                session['demo_session_version'] = DEMO_SESSION_VERSION
+            destination = {'student': 'dashboard', 'vendor': 'campus.vendor_portal', 'admin': 'campus.school'}
+            return redirect(url_for(destination[account['role']]))
+        flash('Check your email, password and authenticator code if required.', 'error')
+    return render_template('login.html')
 
 
 def payment_link(vendor):
-    scheme = 'https' if os.getenv('VERCEL') == '1' else request.scheme
-    return url_for('scan_checkout', vendor=vendor, _external=True, _scheme=scheme)
+    from campus import origin
+    return origin() + url_for('campus.shop', vendor=vendor)
 
 
 @app.get('/vendor/payment-qr.png')
 def vendor_payment_qr():
     if not g.account or g.account['role'] != 'vendor':
+        abort(403)
+    from campus import verified_vendor
+    if not verified_vendor(vendor_id()):
         abort(403)
     image = qrcode.make(payment_link(vendor_id()), box_size=8, border=4)
     buffer = io.BytesIO()
@@ -353,14 +415,7 @@ def vendor_payment_qr():
 
 @app.get('/pay/<int:vendor>')
 def scan_checkout(vendor):
-    recipient = db().execute('SELECT id,name,category FROM vendors WHERE id=?', (vendor,)).fetchone()
-    if not recipient:
-        abort(404)
-    if not g.account or g.account['role'] != 'student':
-        session['checkout_vendor'] = vendor
-        return redirect(url_for('login', demo='student'))
-    session.pop('checkout_vendor', None)
-    return render_template('checkout.html', vendor=recipient, payment_key=secrets.token_hex(16))
+    return redirect(url_for('campus.shop', vendor=vendor), code=308)
 
 
 @app.post('/logout')
@@ -392,6 +447,36 @@ def create_account(email, name, role, vendor, password):
     click.echo('Account created.')
 
 
+@app.cli.command('school-access')
+@click.option('--email', prompt=True)
+@click.option('--role', type=click.Choice(['super', 'bursar', 'approver']), prompt=True)
+@click.option('--payout-limit-kobo', type=click.IntRange(min=1))
+@click.option('--mfa-seed', prompt=True, hide_input=True)
+def school_access(email, role, payout_limit_kobo, mfa_seed):
+    """Assign a named school account a role and encrypted TOTP seed."""
+    import pyotp
+    from cryptography.fernet import Fernet
+    key = os.getenv('CAMPUS_BANK_ENCRYPTION_KEY')
+    if not key:
+        raise click.ClickException('Configure CAMPUS_BANK_ENCRYPTION_KEY first.')
+    try:
+        pyotp.TOTP(mfa_seed).now()
+    except (ValueError, TypeError):
+        raise click.ClickException('Enter a valid Base32 authenticator seed.') from None
+    with write_transaction() as connection:
+        row = connection.execute("SELECT id FROM accounts WHERE email=? AND role='admin'", (email.lower(),)).fetchone()
+        if not row:
+            raise click.ClickException('Create the named school account first.')
+        if email.lower() == DEMO_ACCOUNTS[2][0]:
+            raise click.ClickException('Shared pilot accounts cannot receive live school access.')
+        encrypted = Fernet(key.encode()).encrypt(mfa_seed.encode()).decode()
+        connection.execute("""INSERT INTO staff_permissions VALUES (?,?,?,?)
+                            ON CONFLICT (account) DO UPDATE SET role=excluded.role,payout_limit=excluded.payout_limit,mfa_secret=excluded.mfa_secret""",
+                           (row['id'], role, payout_limit_kobo, encrypted))
+        campus_audit('school_access_assigned', row['id'], role)
+    click.echo('School access assigned.')
+
+
 @app.cli.command('demo-accounts')
 def demo_accounts_command():
     """Create the three sign-in accounts without preloaded transactions."""
@@ -401,11 +486,25 @@ def demo_accounts_command():
 
 def seed_demo_accounts():
     with write_transaction() as connection:
+        marker = connection.execute("SELECT value FROM demo_config WHERE key='password_version'").fetchone()
+        rotate = not marker or marker['value'] != DEMO_PASSWORD_VERSION
         for email, name, role, vendor in DEMO_ACCOUNTS:
-            if connection.execute('SELECT 1 FROM accounts WHERE email=?', (email,)).fetchone():
-                continue
-            connection.execute('INSERT INTO accounts(email,name,role,vendor,password_hash) VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING',
-                               (email, name, role, vendor, generate_password_hash(DEMO_PASSWORD)))
+            existing = connection.execute('SELECT id FROM accounts WHERE email=?', (email,)).fetchone()
+            if existing:
+                if rotate:
+                    connection.execute('UPDATE accounts SET password_hash=? WHERE id=?',
+                                       (generate_password_hash(DEMO_PASSWORD), existing['id']))
+            else:
+                connection.execute('INSERT INTO accounts(email,name,role,vendor,password_hash) VALUES (?,?,?,?,?)',
+                                   (email, name, role, vendor, generate_password_hash(DEMO_PASSWORD)))
+        if rotate:
+            connection.execute("""INSERT INTO demo_config VALUES ('password_version',?)
+                                ON CONFLICT (key) DO UPDATE SET value=excluded.value""", (DEMO_PASSWORD_VERSION,))
+        for vendor, location in ((1, 'Student Centre · Counter 1'), (2, 'Library · Ground Floor'), (3, 'Student Centre · Kiosk 3')):
+            connection.execute("""INSERT INTO pilot_vendors
+                (vendor,location,contact,representative,hours,bank_code,bank_account,accepted_at,status)
+                VALUES (?,?,'Pilot profile','Pilot vendor','','000','sandbox:0000000000',?,'pending')
+                ON CONFLICT DO NOTHING""", (vendor, location, now().isoformat()))
 
 
 def eligible_to_generate(period, at):
@@ -462,213 +561,22 @@ def action(checkout_vendor=None):
     if not g.account:
         abort(403)
     role = g.account['role']
-    operation = 'pay' if checkout_vendor is not None else request.form.get('operation')
-    period = selected_period(now(), request.form.get('period'))
-    try:
-        with write_transaction() as connection:
-            at = now()
-            if operation == 'pay' and role == 'student':
-                product_id = None if checkout_vendor is not None else request.form.get('product')
-                if product_id is None:
-                    amount = amount_in_minor_units(request.form.get('amount', ''), MAX_PAYMENT)
-                    vendor = checkout_vendor if checkout_vendor is not None else request.form.get('vendor', type=int)
-                    description = 'QR payment' if checkout_vendor is not None else 'Vendor payment'
-                else:
-                    product = connection.execute(
-                        'SELECT vendor,name,price FROM catalog_items WHERE id=? AND active=1', (product_id,)
-                    ).fetchone()
-                    if not product:
-                        raise ValueError('This item is no longer available.')
-                    vendor, description, amount = product['vendor'], product['name'], product['price']
-                if not amount or not connection.execute('SELECT id FROM vendors WHERE id=?', (vendor,)).fetchone():
-                    raise ValueError('Select a vendor and enter a positive amount.')
-                period = current_period(at)
-                ensure_period(period)
-                payment_key = request.form.get('payment_key', '')
-                if len(payment_key) not in (32, 34, 48):
-                    raise ValueError('Reload the payment form and try again.')
-                ref = 'CP-' + sha256(f"{session['csrf']}:{payment_key}".encode()).hexdigest()[:24].upper()
-                connection.execute('INSERT INTO sales VALUES (?,?,?,?,?,?)',
-                                   (ref, vendor, actor(), amount, at.isoformat(), period))
-                connection.execute('INSERT INTO purchases VALUES (?,?,?)',
-                                   (ref, g.account['id'], description))
-                flash(f'Payment recorded. Reference {ref}.')
-            elif operation == 'publish_item' and role == 'vendor':
-                name = request.form.get('name', '').strip()
-                description = request.form.get('description', '').strip()
-                price = amount_in_minor_units(request.form.get('price', ''), MAX_PAYMENT)
-                if not name or len(name) > 80 or len(description) > 200 or not price:
-                    raise ValueError('Enter an item name, a positive price, and a description of up to 200 characters.')
-                connection.execute(
-                    'INSERT INTO catalog_items(id,vendor,name,description,price) VALUES (?,?,?,?,?)',
-                    (secrets.token_hex(8), vendor_id(), name, description, price),
-                )
-                flash('Item published in the student marketplace.')
-            elif operation == 'unlist_item' and role == 'vendor':
-                result = connection.execute(
-                    'UPDATE catalog_items SET active=0 WHERE id=? AND vendor=? AND active=1',
-                    (request.form.get('product'), vendor_id()),
-                )
-                if not result.rowcount:
-                    abort(404)
-                flash('Item removed from the student marketplace.')
-            elif operation == 'settings' and role == 'admin':
-                open_period = current_period(at)
-                rate = amount_in_minor_units(request.form.get('rate', ''), 10000)
-                close = time.fromisoformat(request.form.get('close', '')).strftime('%H:%M')
-                if at >= cutoff(open_period, close):
-                    raise ValueError('Choose a close time that is still in the future for the open period.')
-                # A cutoff that has already passed must remain in effect for its period.
-                next_friday = at.date() + timedelta(days=(4 - at.weekday()) % 7)
-                ensure_period(next_friday.isoformat())
-                ensure_period(open_period)
-                connection.execute('UPDATE settings SET close=?', (close,))
-                connection.execute('UPDATE periods SET close=? WHERE friday=?', (close, open_period))
-                if rate != rate_for(open_period):
-                    connection.execute('INSERT INTO rates(period,rate,actor,changed) VALUES (?,?,?,?)',
-                                       (open_period, rate, actor(), at.isoformat()))
-                flash('Commission and settlement settings saved.')
-            elif operation == 'reverse' and role == 'admin':
-                sale = connection.execute("""
-                    SELECT s.* FROM sales s LEFT JOIN settlements t
-                    ON s.vendor=t.vendor AND s.period=t.period
-                    WHERE s.ref=? AND SUBSTR(s.ref, 1, 10) <> 'CP-SAMPLE-' AND t.id IS NULL
-                    """, (request.form.get('ref'),)).fetchone()
-                if not sale:
-                    raise ValueError('This payment cannot be reversed after its statement is generated.')
-                connection.execute('INSERT INTO reversals VALUES (?,?,?)', (sale['ref'], at.isoformat(), actor()))
-                flash('Reversal recorded.')
-            elif operation == 'generate' and role == 'admin':
-                generate(period, at)
-                flash('Eligible statements generated.')
-            elif operation in {'approve', 'reject', 'complete', 'withdraw', 'bulk_approve', 'bulk_complete'}:
-                if role != ('vendor' if operation == 'withdraw' else 'admin'):
-                    abort(403)
-                if operation.startswith('bulk_'):
-                    status = 'Pending review' if operation == 'bulk_approve' else 'Withdrawal requested'
-                    settlements = connection.execute('SELECT * FROM settlements WHERE period=? AND status=?',
-                                                     (period, status)).fetchall()
-                    if not settlements:
-                        raise ValueError('There are no eligible settlements for this action.')
-                else:
-                    settlement = connection.execute('SELECT * FROM settlements WHERE id=?',
-                                                    (request.form.get('id', type=int),)).fetchone()
-                    if not settlement or (role == 'vendor' and settlement['vendor'] != vendor_id()):
-                        abort(404)
-                    settlements = [settlement]
-                for settlement in settlements:
-                    if operation in {'approve', 'reject', 'bulk_approve'}:
-                        review(settlement, 'approve' if operation == 'bulk_approve' else operation, at)
-                    elif operation == 'withdraw':
-                        withdraw(settlement, at)
-                    else:
-                        complete(settlement, at)
-                flash(f'Updated {len(settlements)} statement(s).')
-            else:
-                abort(403)
-    except (sqlite3.IntegrityError, psycopg.IntegrityError):
-        flash('This ledger entry already exists.', 'error')
-    except ValueError as error:
-        flash(str(error), 'error')
-        if checkout_vendor is not None:
-            return redirect(url_for('scan_checkout', vendor=checkout_vendor))
-    if checkout_vendor is not None:
-        return redirect(url_for('dashboard', _anchor='receipts'))
-    if operation in {'publish_item', 'unlist_item'}:
-        return redirect(url_for('dashboard', _anchor='catalog'))
-    return redirect(url_for('dashboard', period=period))
+    abort(410, 'This legacy workspace is read-only. Use the current vendor or school portal.')
 
 
 @app.get('/dashboard')
 def dashboard():
     if not g.account:
         return redirect(url_for('login'))
-    at = now()
     role = g.account['role']
-    open_period = current_period(at)
-    period = selected_period(at, request.args.get('period'))
-    if role == 'vendor':
-        period = selected_period(at, request.args.get('period', open_period if at.weekday() != 4 else None))
-    # Materialize closed statements on the first Friday dashboard visit.
-    # The explicit generation action remains available to catch up older periods.
-    if at.weekday() == 4 and role in {'admin', 'vendor'}:
-        today = at.date().isoformat()
-        if eligible_to_generate(today, at):
-            with write_transaction():
-                if eligible_to_generate(today, at):
-                    generate(today, at)
-    rows = values_for(period)
-    all_vendors = [row['vendor'] for row in rows]
-    totals = {
-        'gross': sum(row['gross'] for row in rows),
-        'commission': sum(row['commission'] for row in rows),
-        'net': sum(row['net'] for row in rows),
-        'completed': sum(row['status'] == 'Completed' for row in rows),
-        'approved': sum(row['status'] in {'Approved', 'Withdrawal requested', 'Completed'} for row in rows),
-        'pending': sum(row['status'] == 'Withdrawal requested' for row in rows),
-        'liability': sum(row['net'] for row in rows if row['status'] != 'Completed'),
-    }
-    statuses = ['Accumulating', 'Pending review', 'Rejected', 'Approved', 'Withdrawal requested', 'Completed']
-    requested_vendor = request.args.get('vendor', type=int)
-    status = request.args.get('status')
-    start = request.args.get('start', '')
-    end = request.args.get('end', '')
-    for row in rows:
-        row['visible_items'] = [item for item in row['items']
-                                if (not start or item['paid'][:10] >= start)
-                                and (not end or item['paid'][:10] <= end)]
-    history = {}
-    for statement in db().execute('SELECT * FROM settlements ORDER BY period DESC'):
-        history.setdefault(statement['vendor'], []).append(statement)
-    payments = []
-    if role == 'vendor':
-        rows = [row for row in rows if row['vendor']['id'] == vendor_id()]
-    elif role == 'admin':
-        rows = [row for row in rows if (not requested_vendor or row['vendor']['id'] == requested_vendor)
-                and (not status or row['status'] == status)
-                and (not (start or end) or row['visible_items'])]
-    else:
-        payments = db().execute("""
-            SELECT s.*,v.name,p.description,r.created AS reversed FROM purchases p
-            JOIN sales s USING(ref) JOIN vendors v ON s.vendor=v.id
-            LEFT JOIN reversals r USING(ref)
-            WHERE p.account=? AND SUBSTR(s.ref, 1, 10) <> 'CP-SAMPLE-' ORDER BY paid DESC
-            """, (g.account['id'],)).fetchall()
-        rows = []
-    close = db().execute('SELECT close FROM periods WHERE friday=?', (open_period,)).fetchone()
-    if close is None:
-        close = db().execute('SELECT close FROM settings').fetchone()
-    comparison = []
-    if role == 'admin':
-        recorded = db().execute(
-            "SELECT DISTINCT period FROM sales WHERE SUBSTR(ref, 1, 10) <> 'CP-SAMPLE-' ORDER BY period DESC"
-        ).fetchall()
-        for item in recorded:
-            comparison_period = item['period']
-            period_rows = values_for(comparison_period)
-            comparison.append((comparison_period, *(sum(row[key] for row in period_rows)
-                                                       for key in ('gross', 'commission', 'net'))))
-    catalog = []
-    if role == 'vendor':
-        catalog = db().execute(
-            'SELECT * FROM catalog_items WHERE vendor=? AND active=1 ORDER BY name,id', (vendor_id(),)
-        ).fetchall()
-    elif role == 'student':
-        catalog = db().execute("""
-            SELECT item.*, v.name AS vendor_name FROM catalog_items item
-            JOIN vendors v ON item.vendor=v.id WHERE item.active=1 ORDER BY v.name,item.name,item.id
-            """).fetchall()
-    return render_template('dashboard.html', role=role, actor=actor(), rows=rows, totals=totals,
-                           period=period, open_period=open_period, close=close['close'],
-                           rates=db().execute('SELECT * FROM rates ORDER BY id DESC').fetchall(),
-                           active_rate=rate_for(open_period), statuses=statuses, vendors=all_vendors,
-                           history=history, payments=payments, friday=at.weekday() == 4,
-                           can_generate=eligible_to_generate(period, at), vendor_id=vendor_id(),
-                           comparison=comparison, payment_key=secrets.token_hex(16), catalog=catalog,
-                           vendor_payment_link=payment_link(vendor_id()) if role == 'vendor' else None,
-                           current_wallet=next(row for row in values_for(open_period)
-                                               if row['vendor']['id'] == vendor_id())
-                           if role == 'vendor' else None)
+    if role != 'student':
+        return redirect(url_for('campus.school' if role == 'admin' else 'campus.vendor_portal'))
+    payments = db().execute("""
+        SELECT s.*,v.name,p.description,r.created AS reversed FROM purchases p
+        JOIN sales s USING(ref) JOIN vendors v ON s.vendor=v.id LEFT JOIN reversals r USING(ref)
+        WHERE p.account=? AND SUBSTR(s.ref,1,10) <> 'CP-SAMPLE-' ORDER BY paid DESC
+        """, (g.account['id'],)).fetchall()
+    return render_template('pilot_student.html', payments=payments)
 
 
 @app.get('/report/<kind>')
@@ -702,9 +610,9 @@ def report(kind):
 def initialize_database():
     with app.app_context():
         if not app.config['DATABASE_URL']:
-            db().executescript(SCHEMA)
+            db().executescript(SCHEMA + CAMPUS_SCHEMA)
         else:
-            schema = SCHEMA
+            schema = SCHEMA + CAMPUS_SCHEMA
             for table, start in [('accounts', 1), ('rates', 2), ('settlements', 1)]:
                 schema = schema.replace(
                     f'CREATE TABLE IF NOT EXISTS {table} (\n    id INTEGER PRIMARY KEY',

@@ -1,82 +1,30 @@
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>QuadTally | Campus commerce and weekly settlements</title>
-  <meta name="description" content="Shop campus vendors, scan to pay in naira, and find every receipt in QuadTally.">
-  <link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}">
-</head>
-<body class="public landing">
-<header class="public-header wrap">
-  {% include '_brand.html' %}
-  <nav aria-label="Main navigation"><a href="#about">About</a><a href="#how">How it works</a><a href="#roles">Explore roles</a></nav>
-  <a class="button secondary" href="{{ url_for('dashboard') if g.account else url_for('login') }}">{{ 'Dashboard' if g.account else 'Sign in' }} <span aria-hidden="true">→</span></a>
-</header>
-<main class="wrap">
-  <section class="hero" aria-labelledby="hero-title">
-    <div class="hero-copy">
-      <p class="eyebrow"><span></span> Your campus marketplace</p>
-      <h1 id="hero-title">Campus life.<br><em>Tap into it.</em></h1>
-      <p>Grab lunch, print an assignment, or pick up supplies. Scan your vendor’s QR code, pay in naira, and find your receipt in QuadTally.</p>
-      <div class="hero-actions"><a class="button" href="{{ url_for('login',demo='student') }}">Try the student demo <span aria-hidden="true">→</span></a><a class="text-link" href="#how">How it works ↓</a></div>
-    </div>
-    <div class="hero-visual">
-      <img src="{{ url_for('static',filename='campus.jpg') }}" alt="University graduates tossing their caps outdoors" width="1200" height="800" fetchpriority="high">
-      <div class="hero-card">
-        <span class="hero-check" aria-hidden="true">✓</span>
-        <div class="hero-receipt"><strong>Payment confirmed</strong><span>Campus Kitchen</span></div>
-        <strong class="hero-amount">₦3,500</strong>
-      </div>
-    </div>
-  </section>
-  <section class="public-section about" id="about" aria-labelledby="about-title">
-    <div>
-      <p class="eyebrow">About QuadTally</p>
-      <h2 id="about-title">From lunch breaks to late lectures</h2>
-      <p>Buying lunch, printing coursework, and picking up a notebook are part of everyday campus life. QuadTally gives students one place to buy from campus businesses and keep their payment receipts.</p>
-      <p>Vendors can accept payments with a QR code and track their sales during the week. Institutions manage Friday settlements and reporting from their own workspace.</p>
-    </div>
-    <dl class="about-facts">
-      <div><dt>For students</dt><dd>A marketplace and payment history in naira.</dd></div>
-      <div><dt>For vendors</dt><dd>A payment QR code and a wallet with weekly sales and earnings.</dd></div>
-      <div><dt>For institutions</dt><dd>Settlement approvals and downloadable reports.</dd></div>
-    </dl>
-  </section>
-  <section class="public-section rhythm" id="how" aria-labelledby="how-title">
-    <div>
-      <p class="eyebrow">How it works</p>
-      <h2 id="how-title">Scan. Pay. Get your receipt.</h2>
-      <p>At the counter, ask the vendor to show their QuadTally payment code. You can also browse and pay from the marketplace.</p>
-    </div>
-    <ol class="settlement-steps">
-      <li><div><h3>Scan the vendor’s code</h3><p>Use your phone camera to open checkout for that vendor. Sign in as a student if prompted.</p></div></li>
-      <li><div><h3>Check the amount and pay</h3><p>Review the vendor name, enter the price in naira, and confirm the payment.</p></div></li>
-      <li><div><h3>Find your receipt</h3><p>Open Receipts in the student marketplace for the vendor, amount and payment reference.</p></div></li>
-    </ol>
-  </section>
-  <section class="public-section" id="roles">
-    <div class="section-head"><div><p class="eyebrow">Try QuadTally</p><h2>Choose your workspace</h2></div><p>Choose a demo account to explore each workspace.</p></div>
-    <div class="role-grid">
-      {% for role, title, symbol, description in [
-        ('student','Student','▤','Browse the campus marketplace, make a demo payment, and find your receipts.'),
-        ('vendor','Vendor','▥','Display a QR code, track sales, and request your approved Friday payout.'),
-        ('admin','Institution','▦','Monitor vendor sales, approve payouts, and export settlement reports.')] %}
-      <article class="role-card">
-        <span class="role-icon" aria-hidden="true">{{ symbol }}</span>
-        <h3>{{ title }}</h3><p>{{ description }}</p>
-        <a class="text-link" href="{{ url_for('login',demo=role) }}">Try as {{ 'an administrator' if role == 'admin' else 'a ' ~ role }} <span aria-hidden="true">→</span></a>
-      </article>
-      {% endfor %}
-    </div>
-  </section>
-  <section class="public-section demo-banner" aria-labelledby="demo-title">
-    <div><h2 id="demo-title">Try a purchase or explore a settlement</h2><p>Demo payments use simulated funds.</p></div>
-    <a class="button" href="{{ url_for('login') }}">Choose a demo account <span aria-hidden="true">→</span></a>
-  </section>
-</main>
-<footer class="public-footer wrap">
-  {% include '_brand.html' %}
-  <nav aria-label="Footer navigation"><a class="text-link" href="#about">About</a><a class="text-link" href="#how">How it works</a><a class="text-link" href="{{ url_for('login') }}">Sign in</a></nav>
-</footer>
-</body>
-</html>
+{% extends 'pilot_base.html' %}
+{% block title %}QuadTally · Official campus payments{% endblock %}
+{% block navigation %}<a href="#how">How it works</a><a href="#about">About</a><a href="{{ url_for('campus.directory') }}">Vendors</a>{% endblock %}
+{% block content %}
+<section class="home-hero">
+  <div class="home-copy">
+    <p class="overline">The official campus checkout</p>
+    <h1>Pay at the counter, <em>from your phone.</em></h1>
+    <p>Scan the vendor’s official QR code, select an item at its school-approved price, and get a receipt after payment is confirmed. No student account or stored-value wallet required.</p>
+    <div class="pilot-actions"><a class="button" href="{{ url_for('campus.directory') }}">Find a campus vendor <span aria-hidden="true">→</span></a><a class="underlink" href="#how">See how it works</a></div>
+  </div>
+  <div class="home-image">
+    <img src="{{ url_for('static', filename='campus-checkout.webp') }}" alt="Student using a phone at a campus food counter" width="1040" height="1300" fetchpriority="high">
+    <div class="photo-label"><strong>Shop where you study.</strong><span>Food, printing and everyday campus services.</span></div>
+  </div>
+</section>
+<section class="home-steps" id="how">
+  <div><p class="overline">How it works</p><h2>From QR scan to verified receipt</h2></div>
+  <ol>
+    <li><span>01</span><h3>Find the official QR</h3><p>Scan the code at the vendor’s stand. Check the vendor name and campus location on the payment page.</p></li>
+    <li><span>02</span><h3>Review your total</h3><p>Choose an approved product or service and quantity. The total is shown before you continue to checkout.</p></li>
+    <li><span>03</span><h3>Keep the receipt</h3><p>Wait for confirmation before collecting your purchase. Save your receipt link so you can retrieve the reference or report a problem later.</p></li>
+  </ol>
+</section>
+<section id="about" class="home-about">
+  <div><p class="overline">About QuadTally</p><h2>A shared record of campus purchases</h2><p>QuadTally brings approved prices, vendor payments and school oversight into one campus service. A receipt ties each confirmed payment to the right vendor and item.</p></div>
+  <div><h3>For campus businesses</h3><p>Register a stand, submit a catalogue for school approval, and display your official payment QR. Track confirmed sales and Friday withdrawal requests.</p><a class="underlink" href="{{ url_for('campus.apply') }}">Apply as a vendor →</a></div>
+  <div><h3>For the institution</h3><p>Review vendors and pricing, handle complaints, reconcile collections, and authorise payouts under school policy.</p><a class="underlink" href="{{ url_for('login') }}">Open the school workspace →</a></div>
+</section>
+{% endblock %}

@@ -1,0 +1,26 @@
+{% extends 'pilot_base.html' %}
+{% block title %}{{ 'Receipt' if order.status == 'confirmed' else 'Checkout' }} · QuadTally{% endblock %}
+{% block content %}
+<section class="pilot-card focused">
+<p class="overline">{{ 'Payment confirmed' if order.status == 'confirmed' else 'Guest checkout' }}</p>
+<h1>{{ order.vendor_name }}</h1><p>{{ order.location }}</p>
+<dl class="receipt-data">
+<div><dt>{{ order.item_name }} × {{ order.quantity }}</dt><dd>{{ order.amount|money }}</dd></div>
+<div><dt>Reference</dt><dd>{{ order.ref }}</dd></div>
+<div><dt>Status</dt><dd>{{ 'Expired' if expired else order.status|title }}</dd></div>
+{% if order.confirmed_at %}<div><dt>Confirmed (WAT)</dt><dd>{{ order.confirmed_at[:16]|replace('T',' ') }}</dd></div>{% endif %}
+</dl>
+{% if order.status == 'confirmed' %}
+<p>Save this page as your receipt. {% if order.mode == 'sandbox' %}This was a simulated payment.{% endif %}</p>
+{% elif expired %}<p>This quote has expired. Return to the vendor to check the current price.</p>
+{% elif order.status == 'pending' or order.checkout_url and order.status == 'processing' %}
+<form method="post" class="stack"><input name="csrf" type="hidden" value="{{ session.csrf }}">
+{% if order.mode != 'sandbox' and not order.checkout_url %}<label>Receipt email <input name="email" type="email" autocomplete="email" maxlength="254"></label>{% endif %}
+<button>{{ 'Confirm sandbox payment' if order.mode == 'sandbox' else 'Continue to Flutterwave' }}</button></form>
+{% endif %}
+{% if order.status == 'processing' %}<p>The payment is awaiting independent confirmation. Refresh this page to check the status.</p><a class="underlink" href="{{ request.path }}">Refresh status</a>{% endif %}
+{% for adjustment in reversals %}<p>{{ adjustment.kind|title }} recorded · {{ adjustment.amount|money }} · {{ adjustment.created_at[:16]|replace('T',' ') }} WAT.</p>{% endfor %}
+{% if order.status == 'failed' %}<p>The provider reported that this payment failed. Return to the vendor to start a new checkout.</p>{% endif %}
+<div class="pilot-actions"><a href="{{ url_for('campus.shop',vendor=order.vendor) }}">Back to vendor</a><a href="{{ url_for('campus.complain',vendor=order.vendor,ref=order.ref) }}">Report a problem</a></div>
+</section>
+{% endblock %}
