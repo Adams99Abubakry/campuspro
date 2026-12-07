@@ -8,10 +8,16 @@
   <form class="stack" method="post" action="{{ url_for('login') }}">
     <input type="hidden" name="csrf" value="{{ session.csrf }}">
     <label>Email address <input name="email" type="email" required maxlength="254" autocomplete="username" value="{{ request.form.get('email','') }}"></label>
-    <label>Password <input name="password" type="password" required maxlength="256" autocomplete="current-password"></label>
-    <label>Authenticator code, if enabled<input name="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></label>
+    <div class="password-field">
+      <label for="password">Password</label>
+      <div class="password-entry">
+        <input id="password" name="password" type="password" required maxlength="256" autocomplete="current-password">
+        <button class="password-toggle" type="button" aria-controls="password" aria-label="Show password" hidden><span class="password-eye" aria-hidden="true"></span></button>
+      </div>
+    </div>
     <button>Sign in <span aria-hidden="true">→</span></button>
   </form>
   <a class="underlink" href="{{ url_for('campus.directory') }}">Find a campus vendor</a>
 </section>
+<script src="{{ url_for('static',filename='password-toggle.js') }}" defer></script>
 {% endblock %}

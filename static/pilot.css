@@ -99,3 +99,23 @@
   .shop-grid, .vendor-pay { grid-template-columns: minmax(0,1fr); }
   .vendor-pay img { width: 160px; }
 }
+
+.password-field { display: grid; gap: 4px; }
+.password-entry { position: relative; }
+.password-entry input { min-height: 46px; padding-inline-end: 48px; }
+.pilot .password-toggle {
+  position: absolute; inset: 1px 1px 1px auto; width: 44px; min-height: 0;
+  background: transparent; color: #185943; padding: 0;
+}
+.password-toggle[hidden] { display: none; }
+.password-eye {
+  position: relative; width: 16px; height: 16px; display: block;
+  border: 2px solid currentColor; border-radius: 72% 12%; transform: rotate(45deg);
+}
+.password-eye::before {
+  content: ""; position: absolute; inset: 3px; border: 1.5px solid currentColor; border-radius: 50%;
+}
+.password-toggle[data-visible="true"] .password-eye::after {
+  content: ""; position: absolute; width: 23px; height: 2px; background: currentColor;
+  top: 5px; left: -5px; box-shadow: 0 -2px #fffef9;
+}

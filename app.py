@@ -346,53 +346,109 @@ def service_worker():
     return app.send_static_file('pilot-sw.js')
 
 
+def login_key(email):
+    return hmac.digest(app.secret_key.encode(), email.encode(), 'sha256').hex()
+
+
+def check_login_limit(key, stamp):
+    limit = (stamp - timedelta(minutes=15)).isoformat()
+    count = db().execute(
+        'SELECT COUNT(*) AS total FROM security_events WHERE login_key=? AND created_at>? AND success=0',
+        (key, limit),
+    ).fetchone()['total']
+    if count >= 8:
+        abort(429, 'Too many sign-in attempts. Try again in 15 minutes.')
+
+
+def record_login(key, stamp, account=None):
+    with write_transaction() as connection:
+        connection.execute('DELETE FROM security_events WHERE created_at<?', ((stamp - timedelta(days=2)).isoformat(),))
+        connection.execute('INSERT INTO security_events VALUES (?,?,?,?)',
+                           (secrets.token_hex(16), key, stamp.isoformat(), int(account is not None)))
+        if account:
+            g.account = account
+            campus_audit('signed_in', account['id'])
+        else:
+            campus_audit('sign_in_failed', key[:16])
+
+
+def finish_login(account, key, stamp, *, mfa=False):
+    record_login(key, stamp, account)
+    session.clear()
+    session.permanent = True
+    session['account'] = account['id']
+    session['staff_mfa'] = mfa
+    if any(account['email'] == row[0] for row in DEMO_ACCOUNTS):
+        session['demo_session_version'] = DEMO_SESSION_VERSION
+    destination = {'student': 'dashboard', 'vendor': 'campus.vendor_portal', 'admin': 'campus.school'}
+    return redirect(url_for(destination[account['role']]))
+
+
+def authenticator_for(account):
+    row = db().execute('SELECT mfa_secret FROM staff_permissions WHERE account=?', (account['id'],)).fetchone()
+    return row['mfa_secret'] if row else None
+
+
+def mfa_fingerprint(account, encrypted_secret):
+    data = f"{account['password_hash']}:{encrypted_secret}".encode()
+    return hmac.digest(app.secret_key.encode(), data, 'sha256').hex()
+
+
 @app.route('/login', methods=['GET', 'POST'])
 def login():
+    session.pop('pending_mfa', None)
     if request.method == 'POST':
-        import pyotp
         email = request.form.get('email', '').strip().lower()[:254]
         password = request.form.get('password', '')
-        key = hmac.digest(app.secret_key.encode(), email.encode(), 'sha256').hex()
-        stamp = now()
-        login_limit = (stamp - timedelta(minutes=15)).isoformat()
-        count = db().execute(
-            'SELECT COUNT(*) AS total FROM security_events WHERE login_key=? AND created_at>? AND success=0',
-            (key, login_limit),
-        ).fetchone()['total']
-        if count >= 8:
-            abort(429, 'Too many sign-in attempts. Try again in 15 minutes.')
+        key, stamp = login_key(email), now()
+        check_login_limit(key, stamp)
         account = db().execute('SELECT * FROM accounts WHERE email=?', (email,)).fetchone()
-        valid = bool(account and len(password) <= 256 and check_password_hash(account['password_hash'], password))
-        mfa = False
-        if valid and account['role'] == 'admin':
-            staff = db().execute('SELECT mfa_secret FROM staff_permissions WHERE account=?', (account['id'],)).fetchone()
-            if staff and staff['mfa_secret']:
-                from cryptography.fernet import Fernet
-                secret = Fernet(os.environ['CAMPUS_BANK_ENCRYPTION_KEY'].encode()).decrypt(staff['mfa_secret'].encode()).decode()
-                mfa = pyotp.TOTP(secret).verify(request.form.get('code', ''), valid_window=1)
-                valid = mfa
-            elif pilot_mode() == 'flutterwave':
-                valid = False
-        with write_transaction() as connection:
-            connection.execute('DELETE FROM security_events WHERE created_at<?', ((stamp - timedelta(days=2)).isoformat(),))
-            connection.execute('INSERT INTO security_events VALUES (?,?,?,?)',
-                               (secrets.token_hex(16), key, stamp.isoformat(), int(valid)))
-            if valid:
-                g.account = account
-                campus_audit('signed_in', account['id'])
-            else:
-                campus_audit('sign_in_failed', key[:16])
-        if valid:
-            session.clear()
-            session.permanent = True
-            session['account'] = account['id']
-            session['staff_mfa'] = mfa
-            if any(account['email'] == row[0] for row in DEMO_ACCOUNTS):
-                session['demo_session_version'] = DEMO_SESSION_VERSION
-            destination = {'student': 'dashboard', 'vendor': 'campus.vendor_portal', 'admin': 'campus.school'}
-            return redirect(url_for(destination[account['role']]))
-        flash('Check your email, password and authenticator code if required.', 'error')
+        if account and len(password) <= 256 and check_password_hash(account['password_hash'], password):
+            if account['role'] == 'admin':
+                encrypted = authenticator_for(account)
+                if encrypted:
+                    session.clear()
+                    session['pending_mfa'] = {
+                        'account': account['id'],
+                        'expires': int((stamp + timedelta(minutes=5)).timestamp()),
+                        'fingerprint': mfa_fingerprint(account, encrypted),
+                    }
+                    return redirect(url_for('verify_login'))
+                if pilot_mode() == 'flutterwave':
+                    record_login(key, stamp)
+                    flash('This school account needs authenticator setup. Contact your administrator.', 'error')
+                    return render_template('login.html')
+            return finish_login(account, key, stamp)
+        record_login(key, stamp)
+        flash('Check your email and password.', 'error')
     return render_template('login.html')
+
+
+@app.route('/login/verify', methods=['GET', 'POST'])
+def verify_login():
+    pending, stamp = session.get('pending_mfa'), now()
+    if not pending or int(stamp.timestamp()) >= pending['expires']:
+        return redirect(url_for('login'))
+    account = db().execute("SELECT * FROM accounts WHERE id=? AND role='admin'", (pending['account'],)).fetchone()
+    encrypted = authenticator_for(account) if account else None
+    if not encrypted or not hmac.compare_digest(pending['fingerprint'], mfa_fingerprint(account, encrypted)):
+        return redirect(url_for('login'))
+    if request.method == 'POST':
+        import pyotp
+        from cryptography.fernet import Fernet, InvalidToken
+        key = login_key(account['email'])
+        check_login_limit(key, stamp)
+        try:
+            secret = Fernet(os.environ['CAMPUS_BANK_ENCRYPTION_KEY'].encode()).decrypt(encrypted.encode()).decode()
+        except (KeyError, ValueError, InvalidToken):
+            abort(503, 'Authenticator verification is unavailable.')
+        code = request.form.get('code', '').strip()
+        if len(code) == 6 and code.isascii() and code.isdecimal() and pyotp.TOTP(secret).verify(code, valid_window=1):
+            return finish_login(account, key, stamp, mfa=True)
+        record_login(key, stamp)
+        flash('That code was incorrect. Try a current code.', 'error')
+    return render_template('login_verify.html')
+
 
 
 def payment_link(vendor):
