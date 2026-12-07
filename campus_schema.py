@@ -54,8 +54,7 @@ CREATE TABLE IF NOT EXISTS vendor_actions (
     status TEXT NOT NULL, appeal TEXT, review_reason TEXT
 );
 CREATE TABLE IF NOT EXISTS staff_permissions (
-    account INTEGER PRIMARY KEY REFERENCES accounts(id), role TEXT NOT NULL, payout_limit BIGINT,
-    mfa_secret TEXT
+    account INTEGER PRIMARY KEY REFERENCES accounts(id), role TEXT NOT NULL, payout_limit BIGINT
 );
 CREATE TABLE IF NOT EXISTS demo_config (
     key TEXT PRIMARY KEY, value TEXT NOT NULL

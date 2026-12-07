@@ -149,8 +149,6 @@ def staff():
         return {'role': 'super', 'payout_limit': None}
     if not row:
         abort(403)
-    if pilot_mode() == 'flutterwave' and not session.get('staff_mfa'):
-        abort(403)
     return row
 
 

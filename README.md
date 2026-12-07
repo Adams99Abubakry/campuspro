@@ -29,7 +29,7 @@ Application configuration belongs in server-side secrets. Keep a separate sandbo
 | `CAMPUSPRO_DEMO` | Enables shared sandbox accounts only. Unset in production live mode. |
 | `CAMPUSPRO_DEMO_PASSWORD` | Private pilot access password; a change refreshes the hosted sandbox credentials. |
 | `CAMPUS_PUBLIC_ORIGIN` | Institution-controlled HTTPS site origin for payment, return and webhook links. |
-| `CAMPUS_BANK_ENCRYPTION_KEY` | Fernet key to protect stored beneficiary accounts and school TOTP enrollment. |
+| `CAMPUS_BANK_ENCRYPTION_KEY` | Fernet key to protect stored beneficiary accounts. |
 | `FLUTTERWAVE_SECRET_KEY` / `FLUTTERWAVE_WEBHOOK_SECRET` | School-owned provider key and Flutterwave webhook secret. Put both in the host's secret manager. |
 | `FLUTTERWAVE_GUEST_EMAIL` | Optional institution receipt address for hosted checkout when a guest supplies no email. |
 | `CAMPUS_FEE_POLICY` | Must be `school` to enable the implemented live fee arrangement. The school absorbs separately recorded fees. |
@@ -38,7 +38,7 @@ Application configuration belongs in server-side secrets. Keep a separate sandbo
 
 Import the repository into Vercel as a Flask project. Register the provider webhook at `/webhooks/flutterwave`. The application validates the HMAC-signed webhook and calls Flutterwave server-side before crediting a payment. The ledger checks transaction ID, opaque internal reference, status, exact amount and NGN currency. Browser-return status is ignored. A verified transfer can be reconciled from the school workspace. A transfer with an ambiguous response stays reserved for investigation; the app avoids blind retries.
 
-Provision named school accounts with `flask --app app create-account`, then assign `super`, `bursar`, or `approver` access, limits and an authenticator seed with `flask --app app school-access`. For a live deployment, grant school staff scoped database and infrastructure access, configure backups and restore tests, choose monitoring and escalation contacts, and confirm the fee/payout arrangements with Flutterwave. Sweep open payment and payout exceptions against the merchant dashboard and bank statements during the controlled pilot. Provider-side refunds/chargebacks should follow the school’s approved process. The app supports sandbox adjustment records but does not initiate live refunds or apply disciplinary fines.
+Provision named school accounts with `flask --app app create-account`, then assign `super`, `bursar`, or `approver` access and limits with `flask --app app school-access`. For a live deployment, grant school staff scoped database and infrastructure access, configure backups and restore tests, choose monitoring and escalation contacts, and confirm the fee/payout arrangements with Flutterwave. Sweep open payment and payout exceptions against the merchant dashboard and bank statements during the controlled pilot. Provider-side refunds/chargebacks should follow the school’s approved process. The app supports sandbox adjustment records but does not initiate live refunds or apply disciplinary fines.
 
 The guest site includes a PWA manifest and a minimal offline fallback. The service worker caches the offline message only, so cached payment confirmations cannot be shown during an outage.
 

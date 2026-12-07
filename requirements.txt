@@ -4,5 +4,4 @@ gunicorn==23.0.0
 psycopg[binary]==3.3.3
 qrcode==8.2
 cryptography==46.0.7
-pyotp==2.9.0
 openpyxl==3.1.5

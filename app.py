@@ -372,31 +372,19 @@ def record_login(key, stamp, account=None):
             campus_audit('sign_in_failed', key[:16])
 
 
-def finish_login(account, key, stamp, *, mfa=False):
+def finish_login(account, key, stamp):
     record_login(key, stamp, account)
     session.clear()
     session.permanent = True
     session['account'] = account['id']
-    session['staff_mfa'] = mfa
     if any(account['email'] == row[0] for row in DEMO_ACCOUNTS):
         session['demo_session_version'] = DEMO_SESSION_VERSION
     destination = {'student': 'dashboard', 'vendor': 'campus.vendor_portal', 'admin': 'campus.school'}
     return redirect(url_for(destination[account['role']]))
 
 
-def authenticator_for(account):
-    row = db().execute('SELECT mfa_secret FROM staff_permissions WHERE account=?', (account['id'],)).fetchone()
-    return row['mfa_secret'] if row else None
-
-
-def mfa_fingerprint(account, encrypted_secret):
-    data = f"{account['password_hash']}:{encrypted_secret}".encode()
-    return hmac.digest(app.secret_key.encode(), data, 'sha256').hex()
-
-
 @app.route('/login', methods=['GET', 'POST'])
 def login():
-    session.pop('pending_mfa', None)
     if request.method == 'POST':
         email = request.form.get('email', '').strip().lower()[:254]
         password = request.form.get('password', '')
@@ -404,51 +392,15 @@ def login():
         check_login_limit(key, stamp)
         account = db().execute('SELECT * FROM accounts WHERE email=?', (email,)).fetchone()
         if account and len(password) <= 256 and check_password_hash(account['password_hash'], password):
-            if account['role'] == 'admin':
-                encrypted = authenticator_for(account)
-                if encrypted:
-                    session.clear()
-                    session['pending_mfa'] = {
-                        'account': account['id'],
-                        'expires': int((stamp + timedelta(minutes=5)).timestamp()),
-                        'fingerprint': mfa_fingerprint(account, encrypted),
-                    }
-                    return redirect(url_for('verify_login'))
-                if pilot_mode() == 'flutterwave':
-                    record_login(key, stamp)
-                    flash('This school account needs authenticator setup. Contact your administrator.', 'error')
-                    return render_template('login.html')
             return finish_login(account, key, stamp)
         record_login(key, stamp)
         flash('Check your email and password.', 'error')
     return render_template('login.html')
 
 
-@app.route('/login/verify', methods=['GET', 'POST'])
-def verify_login():
-    pending, stamp = session.get('pending_mfa'), now()
-    if not pending or int(stamp.timestamp()) >= pending['expires']:
-        return redirect(url_for('login'))
-    account = db().execute("SELECT * FROM accounts WHERE id=? AND role='admin'", (pending['account'],)).fetchone()
-    encrypted = authenticator_for(account) if account else None
-    if not encrypted or not hmac.compare_digest(pending['fingerprint'], mfa_fingerprint(account, encrypted)):
-        return redirect(url_for('login'))
-    if request.method == 'POST':
-        import pyotp
-        from cryptography.fernet import Fernet, InvalidToken
-        key = login_key(account['email'])
-        check_login_limit(key, stamp)
-        try:
-            secret = Fernet(os.environ['CAMPUS_BANK_ENCRYPTION_KEY'].encode()).decrypt(encrypted.encode()).decode()
-        except (KeyError, ValueError, InvalidToken):
-            abort(503, 'Authenticator verification is unavailable.')
-        code = request.form.get('code', '').strip()
-        if len(code) == 6 and code.isascii() and code.isdecimal() and pyotp.TOTP(secret).verify(code, valid_window=1):
-            return finish_login(account, key, stamp, mfa=True)
-        record_login(key, stamp)
-        flash('That code was incorrect. Try a current code.', 'error')
-    return render_template('login_verify.html')
-
+@app.get('/login/verify')
+def legacy_verify():
+    return redirect(url_for('login'))
 
 
 def payment_link(vendor):
@@ -507,28 +459,17 @@ def create_account(email, name, role, vendor, password):
 @click.option('--email', prompt=True)
 @click.option('--role', type=click.Choice(['super', 'bursar', 'approver']), prompt=True)
 @click.option('--payout-limit-kobo', type=click.IntRange(min=1))
-@click.option('--mfa-seed', prompt=True, hide_input=True)
-def school_access(email, role, payout_limit_kobo, mfa_seed):
-    """Assign a named school account a role and encrypted TOTP seed."""
-    import pyotp
-    from cryptography.fernet import Fernet
-    key = os.getenv('CAMPUS_BANK_ENCRYPTION_KEY')
-    if not key:
-        raise click.ClickException('Configure CAMPUS_BANK_ENCRYPTION_KEY first.')
-    try:
-        pyotp.TOTP(mfa_seed).now()
-    except (ValueError, TypeError):
-        raise click.ClickException('Enter a valid Base32 authenticator seed.') from None
+def school_access(email, role, payout_limit_kobo):
+    """Assign a named school account its role and payout limit."""
     with write_transaction() as connection:
         row = connection.execute("SELECT id FROM accounts WHERE email=? AND role='admin'", (email.lower(),)).fetchone()
         if not row:
             raise click.ClickException('Create the named school account first.')
         if email.lower() == DEMO_ACCOUNTS[2][0]:
             raise click.ClickException('Shared pilot accounts cannot receive live school access.')
-        encrypted = Fernet(key.encode()).encrypt(mfa_seed.encode()).decode()
-        connection.execute("""INSERT INTO staff_permissions VALUES (?,?,?,?)
-                            ON CONFLICT (account) DO UPDATE SET role=excluded.role,payout_limit=excluded.payout_limit,mfa_secret=excluded.mfa_secret""",
-                           (row['id'], role, payout_limit_kobo, encrypted))
+        connection.execute("""INSERT INTO staff_permissions(account,role,payout_limit) VALUES (?,?,?)
+                            ON CONFLICT (account) DO UPDATE SET role=excluded.role,payout_limit=excluded.payout_limit""",
+                           (row['id'], role, payout_limit_kobo))
         campus_audit('school_access_assigned', row['id'], role)
     click.echo('School access assigned.')
 
