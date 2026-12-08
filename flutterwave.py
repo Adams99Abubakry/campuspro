@@ -47,6 +47,13 @@ class Flutterwave:
             raise ProviderError('Flutterwave returned an invalid checkout address.')
         return link
 
+    def transfer_account(self, order, email):
+        return self.request('/virtual-account-numbers', {
+            'tx_ref': order['ref'], 'email': email,
+            'amount': naira(order['amount']), 'is_permanent': False,
+            'narration': 'QuadTally campus payment',
+        })
+
     def transaction(self, transaction_id):
         if not str(transaction_id).isdigit():
             raise ProviderError('Invalid payment verification identifier.')

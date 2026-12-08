@@ -1,13 +1,30 @@
-{% extends 'pilot_base.html' %}
+{% extends 'workspace_base.html' %}
 {% block title %}Vendor workspace · QuadTally{% endblock %}
-{% block navigation %}<a href="#catalogue">Catalogue</a><a href="#sales">Sales</a><a href="#payouts">Withdrawals</a><a href="#cases">Compliance</a>{% endblock %}
-{% block content %}
-<section class="pilot-heading"><p class="overline">Vendor workspace</p><h1>{{ profile.name }}</h1><p>{{ profile.location or 'Campus location pending' }} · {{ (profile.status or 'pending')|title }}{% if profile.reason %} · {{ profile.reason }}{% endif %}</p></section>
+{% block workspace_content %}
+{% if view == 'overview' %}
+<section class="desk-hero"><p class="overline">Vendor overview</p><h1>{{ profile.name }}</h1><p>{{ profile.location or 'Campus location pending' }} · {{ (profile.status or 'pending')|title }}</p><p>{{ profile.reason or 'Manage what students can buy, track confirmed payments, and request Friday withdrawals.' }}</p></section>
+<div class="desk-metrics">
+{{ metric('Eligible balance', eligible|money, 'Available for Friday withdrawal') }}
+{{ metric('Approved items', items|length, 'Visible in your guest catalogue when approved') }}
+{{ metric('Open reports', cases|rejectattr('status','equalto','closed')|list|length, 'Compliance cases awaiting closure') }}
+</div>
+<div class="desk-shortcuts">
+{{ shortcut(workspace_endpoint,'qr','Show your payment QR','Students scan to open your checkout') }}
+{{ shortcut(workspace_endpoint,'catalogue','Manage the catalogue','Submit items and price changes') }}
+{{ shortcut(workspace_endpoint,'payouts','Review withdrawals','See the balance and payout status') }}
+</div>
+<section class="pilot-card"><div class="desk-section-heading"><h2>Recent confirmed sales</h2><a href="{{ url_for(workspace_endpoint,view='sales') }}">View all sales →</a></div>
+{% for sale in sales[:3] %}<p class="desk-row"><span>{{ sale.item_name }} × {{ sale.quantity }}</span><strong>{{ sale.gross|money }}</strong></p>{% else %}<p>No confirmed sales yet.</p>{% endfor %}</section>
+{% else %}
+<section class="desk-heading"><p class="overline">{{ profile.name }}</p><h1>{{ dict(views)[view] }}</h1><p>{{ (profile.status or 'pending')|title }}{% if profile.location %} · {{ profile.location }}{% endif %}</p></section>
+{% endif %}
+{% if view == 'qr' %}
 {% if profile.status == 'approved' %}
-<section class="pilot-card vendor-pay"><div><h2>Official payment QR</h2><p>Show this code at your stand. Students can scan it and pay as guests using the approved catalogue.</p><a class="button" href="{{ url_for('campus.shop',vendor=profile.vendor) }}">View guest catalogue</a></div>
+<section class="pilot-card vendor-pay"><div><h2>Official payment QR</h2><p>Show this code at your stand. Students scan it, choose an approved item, and receive bank-transfer instructions at checkout.</p><div class="pilot-actions"><a class="button" href="{{ url_for('campus.shop',vendor=profile.vendor) }}">View guest catalogue</a><a href="{{ url_for('vendor_payment_qr') }}" download="quadtally-payment-qr.png">Download QR</a></div></div>
 <img src="{{ url_for('vendor_payment_qr') }}" width="188" height="188" alt="Payment QR for {{ profile.name }}"></section>
 {% else %}<p class="pilot-card">The QR code becomes available after school approval.</p>{% endif %}
 
+{% elif view == 'catalogue' %}
 <section class="pilot-card" id="catalogue"><h2>Catalogue and prices</h2>
 {% for item in items %}
 <details><summary>{{ item.name }} · {{ item.price|money }}</summary><p>{{ item.description }} · Effective {{ item.effective_at[:16]|replace('T',' ') }} WAT</p>
@@ -24,12 +41,14 @@
 {% for item in requests %}<p>{{ item.name }} · {% if item.previous_price is not none %}{{ item.previous_price|money }} → {% endif %}{{ item.price|money }} · <strong>{{ item.status|title }}</strong>{% if item.decision_reason %} · {{ item.decision_reason }}{% endif %}</p>{% else %}<p>No price requests yet.</p>{% endfor %}
 </section>
 
-<section class="pilot-card" id="sales"><div class="pilot-actions"><h2>Confirmed sales</h2><output id="sales-update" aria-live="polite" data-endpoint="{{ url_for('campus.vendor_status') }}" data-reference="{{ sales[0].ref if sales else '' }}"></output><a href="{{ url_for('campus.vendor_portal') }}#sales">Refresh</a></div>
+{% elif view == 'sales' %}
+<section class="pilot-card" id="sales"><div class="pilot-actions"><h2>Confirmed sales</h2><output id="sales-update" aria-live="polite" data-endpoint="{{ url_for('campus.vendor_status') }}" data-reference="{{ sales[0].ref if sales else '' }}"></output><a href="{{ url_for('campus.vendor_portal',view='sales') }}">Refresh</a></div>
 <div class="scroll"><table><thead><tr><th>Item</th><th>Gross</th><th>Vendor share</th><th>Confirmed (WAT)</th><th>Reference</th></tr></thead><tbody>
 {% for sale in sales %}<tr><td>{{ sale.item_name }} × {{ sale.quantity }}</td><td>{{ sale.gross|money }}</td><td>{{ sale.vendor_share|money }}</td><td>{{ sale.earned_at[:16]|replace('T',' ') }}</td><td>{{ sale.ref }}</td></tr>
 {% else %}<tr><td colspan="5">No confirmed payments yet.</td></tr>{% endfor %}
 </tbody></table></div></section>
 
+{% elif view == 'payouts' %}
 <section class="pilot-card" id="payouts"><h2>Friday withdrawals</h2><p>Current eligible balance <strong>{{ eligible|money }}</strong>{% if last4 %} · Registered account ending {{ last4 }}{% endif %}</p>
 {% if friday and profile.status == 'approved' and profile.bank_verified and eligible %}
 <form method="post" class="field-grid"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="withdraw">
@@ -40,6 +59,7 @@
 {% else %}<tr><td colspan="5">No withdrawal requests yet.</td></tr>{% endfor %}</tbody></table></div>
 </section>
 
+{% elif view == 'cases' %}
 <section id="cases" class="pilot-card"><h2>Complaints and decisions</h2>
 {% for case in cases %}<details><summary>{{ case.kind }} · {{ case.status|title }}</summary><p>{{ case.description }}</p>{% if case.response %}<p>Your response · {{ case.response }}</p>{% endif %}{% if case.decision %}<p>School decision · {{ case.decision }}</p>{% endif %}
 {% if case.status == 'open' %}<form method="post" class="stack"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="respond"><input name="id" type="hidden" value="{{ case.id }}"><label>Your response<textarea name="response" maxlength="1200" required></textarea></label><button>Submit response</button></form>{% endif %}</details>
@@ -47,5 +67,6 @@
 {% for action in actions %}<details><summary>{{ action.kind|title }} · {{ action.status|title }}</summary><p>{{ action.rule }} · {{ action.reason }}</p><p>{{ action.evidence }}</p>{% if action.review_reason %}<p>{{ action.review_reason }}</p>{% endif %}
 {% if action.status == 'active' %}<form method="post" class="stack"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="appeal"><input name="id" type="hidden" value="{{ action.id }}"><label>Reason for appeal<textarea name="response" maxlength="1200" required></textarea></label><button>Submit appeal</button></form>{% endif %}</details>{% endfor %}
 </section>
-<script src="{{ url_for('static',filename='sales-status.js') }}" defer></script>
+{% endif %}
+{% if view == 'sales' %}<script src="{{ url_for('static',filename='sales-status.js') }}" defer></script>{% endif %}
 {% endblock %}

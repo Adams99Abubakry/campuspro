@@ -19,6 +19,26 @@ campus = Blueprint('campus', __name__)
 ISSUES = ('Cash or personal transfer requested', 'Overcharging', 'Receipt refused', 'Duplicate charge', 'Other')
 RESERVED = ('requested', 'hold', 'second approval', 'approved', 'submitting', 'processing', 'paid')
 
+VENDOR_VIEWS = (
+    ('overview', 'Overview'), ('qr', 'Payment QR'), ('catalogue', 'Catalogue'),
+    ('sales', 'Sales'), ('payouts', 'Withdrawals'), ('cases', 'Compliance'),
+)
+SCHOOL_VIEWS = (
+    ('overview', 'Overview'), ('collections', 'Collections'), ('vendors', 'Vendors'),
+    ('pricing', 'Price approvals'), ('payouts', 'Withdrawals'), ('compliance', 'Compliance'),
+    ('reports', 'Reports'), ('audit', 'Audit trail'),
+)
+STUDENT_VIEWS = (('overview', 'Overview'), ('vendors', 'Find vendors'), ('receipts', 'Receipts'), ('help', 'Help'))
+
+
+def workspace_view(views):
+    choice = request.args.get('view', 'overview')
+    if choice not in dict(views):
+        abort(404)
+    return choice
+
+
+
 
 def core():
     import app
@@ -180,14 +200,16 @@ def settled_balance(vendor, as_of):
     return totals['total'] - deductions['total'] - sum(r['amount'] for r in requests if r['status'] in RESERVED)
 
 
-@campus.get('/shop')
-def directory():
-    shops = db().execute("""SELECT v.id,v.name,v.category,p.location,p.hours FROM vendors v
+def public_vendors():
+    return db().execute("""SELECT v.id,v.name,v.category,p.location,p.hours FROM vendors v
                          JOIN pilot_vendors p ON p.vendor=v.id WHERE p.status='approved'
                          AND (? <> 'flutterwave' OR (p.bank_verified=1 AND SUBSTR(p.bank_account,1,8)<>'sandbox:'))
                          ORDER BY v.name""", (pilot_mode(),)).fetchall()
-    return render_template('pilot_shop.html', shops=shops, sandbox=pilot_mode() == 'sandbox')
 
+
+@campus.get('/shop')
+def directory():
+    return render_template('pilot_shop.html', shops=public_vendors(), sandbox=pilot_mode() == 'sandbox')
 
 @campus.route('/shop/<int:vendor>', methods=['GET', 'POST'])
 def shop(vendor):
@@ -217,6 +239,9 @@ def shop(vendor):
                     VALUES (?,?,?,?,?,?,?,?,'NGN',?,'pending',?,?) ON CONFLICT DO NOTHING""",
                     (ref, vendor, item['id'], item['revision'], item['name'], item['price'], qty, qty * item['price'],
                      pilot_mode(), stamp.isoformat(), (stamp + timedelta(minutes=15)).isoformat()))
+                if g.account and g.account['role'] == 'student':
+                    db().execute('INSERT INTO student_checkout_links VALUES (?,?) ON CONFLICT DO NOTHING',
+                                 (ref, g.account['id']))
             return redirect(url_for('campus.checkout', ref=ref))
         except ValueError as error:
             flash(str(error), 'error')
@@ -249,6 +274,32 @@ def credit_payment(order, provider_id, method, fees, net):
     audit('payment_confirmed', order['ref'], method)
 
 
+def checkout_transfer(ref):
+    return db().execute('SELECT * FROM order_transfer_accounts WHERE ref=?', (ref,)).fetchone()
+
+
+def store_transfer_account(order, response):
+    if not isinstance(response, dict):
+        raise ProviderError('Flutterwave returned incomplete bank-transfer instructions.')
+    number = response.get('account_number')
+    if (not isinstance(number, str) or len(number) != 10 or not number.isascii() or not number.isdigit()
+            or not response.get('bank_name') or not response.get('order_ref')):
+        raise ProviderError('Flutterwave returned incomplete bank-transfer instructions.')
+    expires = datetime.fromisoformat(order['expires_at'])
+    provider_expiry = response.get('expiry_date')
+    if provider_expiry:
+        try:
+            date = datetime.fromisoformat(provider_expiry)
+            expires = min(expires, date) if date.tzinfo else expires
+        except (TypeError, ValueError):
+            pass
+    with write():
+        db().execute('INSERT INTO order_transfer_accounts VALUES (?,?,?,?,?,?)',
+                     (order['ref'], number, str(response['bank_name'])[:100], str(response.get('account_name') or '')[:120],
+                      str(response['order_ref'])[:120], expires.astimezone(core().LAGOS).isoformat()))
+        audit('transfer_account_issued', order['ref'])
+
+
 @campus.route('/checkout/<ref>', methods=['GET', 'POST'])
 def checkout(ref):
     order = order_for(ref)
@@ -260,12 +311,20 @@ def checkout(ref):
         )
         reversals = db().execute('SELECT kind,amount,created_at FROM payment_adjustments WHERE ref=? ORDER BY created_at',
                                  (ref,)).fetchall()
-        return render_template('pilot_checkout.html', order=order, expired=expired, reversals=reversals)
+        transfer = checkout_transfer(ref)
+        transfer_expired = bool(transfer and now() >= datetime.fromisoformat(transfer['expires_at']))
+        return render_template('pilot_checkout.html', order=order, expired=expired, reversals=reversals,
+                               transfer=transfer, transfer_expired=transfer_expired)
     try:
         if order['mode'] != pilot_mode():
             raise ValueError('This checkout belongs to a different payment environment.')
+        if checkout_transfer(ref):
+            return redirect(url_for('campus.checkout', ref=ref))
         if order['checkout_url']:
             return redirect(order['checkout_url'])
+        method = request.form.get('method', 'transfer')
+        if method not in {'transfer', 'hosted'}:
+            abort(400)
         if order['mode'] != 'sandbox':
             email = message(request.form.get('email') or os.getenv('FLUTTERWAVE_GUEST_EMAIL'), 254)
             if '@' not in email:
@@ -283,6 +342,9 @@ def checkout(ref):
             if order['status'] != 'pending':
                 raise ValueError('Checkout is being prepared. Refresh to check its status.')
             db().execute("UPDATE guest_orders SET status='processing' WHERE ref=?", (ref,))
+        if method == 'transfer':
+            store_transfer_account(order, api.transfer_account(order, email))
+            return redirect(url_for('campus.checkout', ref=ref))
         link = api.checkout(order, origin() + url_for('campus.callback', ref=ref), email)
         with write():
             db().execute('UPDATE guest_orders SET checkout_url=? WHERE ref=?', (link, ref))
@@ -412,6 +474,7 @@ def apply():
 @require_role('vendor')
 def vendor_portal():
     vendor = g.account['vendor']
+    view = workspace_view(VENDOR_VIEWS)
     profile = db().execute("""SELECT p.*,v.name,v.category FROM vendors v LEFT JOIN pilot_vendors p
                               ON p.vendor=v.id WHERE v.id=?""", (vendor,)).fetchone()
     if not profile:
@@ -481,8 +544,10 @@ def vendor_portal():
             flash('Submitted to the school.')
         except (ValueError, ProviderError) as error:
             flash(str(error), 'error')
-        return redirect(url_for('campus.vendor_portal'))
+        destination = {'price': 'catalogue', 'withdraw': 'payouts', 'respond': 'cases', 'appeal': 'cases'}
+        return redirect(url_for('campus.vendor_portal', view=destination.get(operation, view)))
     return render_template('pilot_vendor.html', profile=profile, sandbox=pilot_mode() == 'sandbox',
+        workspace='vendor', workspace_endpoint='campus.vendor_portal', views=VENDOR_VIEWS, view=view,
         items=db().execute('SELECT * FROM approved_items WHERE vendor=? ORDER BY name', (vendor,)).fetchall(),
         requests=db().execute('SELECT * FROM price_requests WHERE vendor=? ORDER BY requested_at DESC', (vendor,)).fetchall(),
         sales=db().execute("""SELECT o.ref,o.item_name,o.quantity,a.* FROM payment_allocations a JOIN guest_orders o ON o.ref=a.ref
@@ -790,6 +855,7 @@ def proposed_subscription(earnings):
 @require_role('admin')
 def school():
     member = scope('super', 'bursar', 'approver')
+    view = workspace_view(SCHOOL_VIEWS)
     if request.method == 'POST':
         operation = request.form.get('operation')
         ref, decision = request.form.get('id', ''), request.form.get('decision')
@@ -825,7 +891,10 @@ def school():
             flash('Decision recorded.')
         except (ValueError, ProviderError) as error:
             flash(str(error), 'error')
-        return redirect(url_for('campus.school'))
+        destination = {'vendor': 'vendors', 'price': 'pricing', 'payout': 'payouts', 'send': 'payouts',
+                       'reconcile': 'payouts', 'reconcile_collection': 'collections', 'case_decide': 'compliance',
+                       'case_action': 'compliance', 'appeal': 'compliance', 'adjust': 'reports'}
+        return redirect(url_for('campus.school', view=destination.get(operation, view)))
     sales, days, products, methods, totals = insights()
     vendors = db().execute("""SELECT v.id,v.name,v.category,p.status,p.location,p.hours,p.contact,p.representative,p.bank_code,p.accepted_at,p.reason
                             FROM pilot_vendors p JOIN vendors v ON p.vendor=v.id ORDER BY v.name""").fetchall()
@@ -835,6 +904,7 @@ def school():
         (now().strftime('%Y-%m'), pilot_mode())).fetchall()
     monthly = {row['vendor']: row['earnings'] for row in monthly}
     return render_template('pilot_school.html', sales=sales[:100], days=days, products=products, methods=methods,
+        workspace='school', workspace_endpoint='campus.school', views=SCHOOL_VIEWS, view=view,
         totals=totals, vendors=vendors, stats=stats, member=member, indicators=activity_indicators(vendors), sandbox=pilot_mode() == 'sandbox',
         subscriptions=[(v, monthly.get(v['id'], 0), proposed_subscription(monthly.get(v['id'], 0))) for v in vendors],
         prices=db().execute("""SELECT r.*,v.name AS vendor_name FROM price_requests r JOIN vendors v ON v.id=r.vendor

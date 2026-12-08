@@ -1,0 +1,26 @@
+{% extends 'pilot_base.html' %}
+{% block navigation %}<a href="{{ url_for('campus.directory') }}">Campus marketplace</a>{% endblock %}
+{% macro metric(label, value, note='') %}
+  <article class="desk-metric"><span>{{ label }}</span><strong>{{ value }}</strong>{% if note %}<small>{{ note }}</small>{% endif %}</article>
+{% endmacro %}
+{% macro shortcut(endpoint, view, title, description) %}
+  <a class="desk-shortcut" href="{{ url_for(endpoint, view=view) }}"><span><strong>{{ title }}</strong><small>{{ description }}</small></span><b aria-hidden="true">→</b></a>
+{% endmacro %}
+{% block content %}
+<div class="desk desk-{{ workspace }}">
+  <aside class="desk-sidebar">
+    <div class="desk-identity">
+      <span class="desk-avatar" aria-hidden="true">{{ g.account.name[:1]|upper }}</span>
+      <div><strong>{{ g.account.name }}</strong><small>{{ 'School operations' if workspace == 'school' else 'Vendor workspace' if workspace == 'vendor' else 'Student workspace' }}</small></div>
+    </div>
+    <nav class="desk-nav" aria-label="{{ workspace|title }} workspace">
+      {% for key,label in views %}
+      <a href="{{ url_for(workspace_endpoint, view=key) }}" {% if key == view %}aria-current="page"{% endif %}>{{ label }}</a>
+      {% endfor %}
+    </nav>
+  </aside>
+  <div class="desk-content">
+    {% block workspace_content %}{% endblock %}
+  </div>
+</div>
+{% endblock %}

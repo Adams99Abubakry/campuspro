@@ -573,7 +573,16 @@ def dashboard():
         JOIN sales s USING(ref) JOIN vendors v ON s.vendor=v.id LEFT JOIN reversals r USING(ref)
         WHERE p.account=? AND SUBSTR(s.ref,1,10) <> 'CP-SAMPLE-' ORDER BY paid DESC
         """, (g.account['id'],)).fetchall()
-    return render_template('pilot_student.html', payments=payments)
+    from campus import STUDENT_VIEWS, public_vendors, workspace_view
+    view = workspace_view(STUDENT_VIEWS)
+    checkouts = db().execute("""
+        SELECT o.ref,o.item_name,o.amount,o.status,o.created_at,v.name FROM student_checkout_links l
+        JOIN guest_orders o ON o.ref=l.ref JOIN vendors v ON v.id=o.vendor
+        WHERE l.account=? ORDER BY o.created_at DESC LIMIT 50
+        """, (g.account['id'],)).fetchall()
+    return render_template('pilot_student.html', payments=payments, checkouts=checkouts, vendors=public_vendors(),
+                           workspace='student', workspace_endpoint='dashboard', views=STUDENT_VIEWS, view=view,
+                           sandbox=pilot_mode() == 'sandbox')
 
 
 @app.get('/report/<kind>')

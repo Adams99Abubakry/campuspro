@@ -24,6 +24,14 @@ CREATE TABLE IF NOT EXISTS guest_orders (
     created_at TEXT NOT NULL, expires_at TEXT NOT NULL, checkout_url TEXT,
     provider_id TEXT UNIQUE, method TEXT, confirmed_at TEXT
 );
+CREATE TABLE IF NOT EXISTS order_transfer_accounts (
+    ref TEXT PRIMARY KEY REFERENCES guest_orders(ref), account_number TEXT NOT NULL,
+    bank_name TEXT NOT NULL, account_name TEXT NOT NULL, provider_reference TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS student_checkout_links (
+    ref TEXT PRIMARY KEY REFERENCES guest_orders(ref), account INTEGER NOT NULL REFERENCES accounts(id)
+);
 CREATE TABLE IF NOT EXISTS payment_allocations (
     ref TEXT PRIMARY KEY REFERENCES guest_orders(ref), vendor INTEGER NOT NULL REFERENCES vendors(id),
     gross BIGINT NOT NULL, vendor_share BIGINT NOT NULL, school_share BIGINT NOT NULL,
