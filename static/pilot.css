@@ -198,3 +198,32 @@
   .desk-metrics, .desk-shortcuts { grid-template-columns: minmax(0,1fr); }
   .desk-row { align-items: start; flex-wrap: wrap; }
 }
+
+.payment-receipt {
+  --receipt-paper: #fffef8;
+  max-width: 530px; margin: 24px auto 0; border: 1px solid #c6ded2; border-radius: 21px;
+  overflow: hidden; background: var(--receipt-paper); box-shadow: 0 14px 35px #133b2420;
+}
+.receipt-banner {
+  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
+  background: #0d3029; padding: 17px clamp(16px,4vw,30px); color: #fff;
+}
+.receipt-banner .logomark { background: #214b3f; }
+.receipt-banner .brand-dot { color: #d8f978; }
+.receipt-badge { color: #e1f48f; border: 1px solid #61816e; border-radius: 999px; font-size: .76rem; padding: 4px 9px; }
+.receipt-total { position: relative; background: #e9f6e4; display: grid; justify-items: center; padding: 22px 16px 26px; text-align: center; }
+.receipt-total h1 { font-size: clamp(2.2rem,7vw,3.9rem); line-height: 1; overflow-wrap: anywhere; }
+.receipt-total::after { content: ""; height: 8px; width: 100%; position: absolute; bottom: 0; background: linear-gradient(135deg,transparent 50%,var(--receipt-paper) 0) 0 0/16px 16px repeat-x,linear-gradient(225deg,transparent 50%,var(--receipt-paper) 0) 0 0/16px 16px repeat-x; }
+.receipt-check { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 50%; background: #125745; color: #fff; font-size: 1.3rem; }
+.receipt-ticket { padding: 4px clamp(15px,4vw,30px) 18px; overflow-wrap: anywhere; }
+.receipt-ticket .receipt-data > div { gap: 12px; }
+.receipt-ref { font: .86rem ui-monospace, monospace; }
+.receipt-sandbox { color: #4d6541; font-size: .82rem; }
+.receipt-actions { max-width: 530px; margin: 15px auto; }
+@media print {
+  .pilot-header, .pilot-footer, .pilot-notice, .pilot .skip, .receipt-actions { display: none !important; }
+  .pilot, .pilot .frame { background: white; width: 100%; }
+  .payment-receipt { box-shadow: none; margin: 0 auto; break-inside: avoid; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+}
+.receipt-ticket .receipt-reference { display: grid; gap: 5px; }
+.receipt-reference .receipt-ref { text-align: left; }

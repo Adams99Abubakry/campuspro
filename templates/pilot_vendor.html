@@ -2,61 +2,44 @@
 {% block title %}Vendor workspace · QuadTally{% endblock %}
 {% block workspace_content %}
 {% if view == 'overview' %}
-<section class="desk-hero"><p class="overline">Vendor overview</p><h1>{{ profile.name }}</h1><p>{{ profile.location or 'Campus location pending' }} · {{ (profile.status or 'pending')|title }}</p><p>{{ profile.reason or 'Manage what students can buy, track confirmed payments, and request Friday withdrawals.' }}</p></section>
+<section class="desk-hero"><p class="overline">Vendor overview</p><h1>{{ profile.name }}</h1><p>{{ profile.location or 'Campus location pending' }} · {{ (profile.status or 'pending')|title }}</p><p>{{ profile.reason or 'Share your stand QR, track confirmed payments and request withdrawals on Fridays.' }}</p></section>
 <div class="desk-metrics">
 {{ metric('Eligible balance', eligible|money, 'Available for Friday withdrawal') }}
-{{ metric('Approved items', items|length, 'Visible in your guest catalogue when approved') }}
+{{ metric('Current school rate', rate|percent, 'Applied to new counter earnings at withdrawal') }}
 {{ metric('Open reports', cases|rejectattr('status','equalto','closed')|list|length, 'Compliance cases awaiting closure') }}
 </div>
 <div class="desk-shortcuts">
 {{ shortcut(workspace_endpoint,'qr','Show your payment QR','Students scan to open your checkout') }}
-{{ shortcut(workspace_endpoint,'catalogue','Manage the catalogue','Submit items and price changes') }}
+{{ shortcut(workspace_endpoint,'sales','View confirmed sales','See each payment credited to your wallet') }}
 {{ shortcut(workspace_endpoint,'payouts','Review withdrawals','See the balance and payout status') }}
 </div>
 <section class="pilot-card"><div class="desk-section-heading"><h2>Recent confirmed sales</h2><a href="{{ url_for(workspace_endpoint,view='sales') }}">View all sales →</a></div>
-{% for sale in sales[:3] %}<p class="desk-row"><span>{{ sale.item_name }} × {{ sale.quantity }}</span><strong>{{ sale.gross|money }}</strong></p>{% else %}<p>No confirmed sales yet.</p>{% endfor %}</section>
+{% for sale in sales[:3] %}<p class="desk-row"><span>{{ 'Counter payment' if sale.item_name == 'Counter payment' else sale.item_name ~ ' × ' ~ sale.quantity }}</span><strong>{{ sale.gross|money }}</strong></p>{% else %}<p>No confirmed sales yet.</p>{% endfor %}</section>
 {% else %}
 <section class="desk-heading"><p class="overline">{{ profile.name }}</p><h1>{{ dict(views)[view] }}</h1><p>{{ (profile.status or 'pending')|title }}{% if profile.location %} · {{ profile.location }}{% endif %}</p></section>
 {% endif %}
 {% if view == 'qr' %}
 {% if profile.status == 'approved' %}
-<section class="pilot-card vendor-pay"><div><h2>Official payment QR</h2><p>Show this code at your stand. Students scan it, choose an approved item, and receive bank-transfer instructions at checkout.</p><div class="pilot-actions"><a class="button" href="{{ url_for('campus.shop',vendor=profile.vendor) }}">View guest catalogue</a><a href="{{ url_for('vendor_payment_qr') }}" download="quadtally-payment-qr.png">Download QR</a></div></div>
+<section class="pilot-card vendor-pay"><div><h2>Official payment QR</h2><p>Show this code at your stand. Tell the student the price at the stand. They scan this code, enter the amount, and confirm the simulated payment. The full amount appears in your wallet.</p><div class="pilot-actions"><a class="button" href="{{ url_for('campus.shop',vendor=profile.vendor) }}">Open payment page</a><a href="{{ url_for('vendor_payment_qr') }}" download="quadtally-payment-qr.png">Download QR</a></div></div>
 <img src="{{ url_for('vendor_payment_qr') }}" width="188" height="188" alt="Payment QR for {{ profile.name }}"></section>
 {% else %}<p class="pilot-card">The QR code becomes available after school approval.</p>{% endif %}
-
-{% elif view == 'catalogue' %}
-<section class="pilot-card" id="catalogue"><h2>Catalogue and prices</h2>
-{% for item in items %}
-<details><summary>{{ item.name }} · {{ item.price|money }}</summary><p>{{ item.description }} · Effective {{ item.effective_at[:16]|replace('T',' ') }} WAT</p>
-<form method="post" class="field-grid"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="price"><input name="item" type="hidden" value="{{ item.id }}">
-<label>Proposed price (₦)<input type="number" name="price" min="0.01" step="0.01" required></label><label>Reason<input name="reason" maxlength="400" required></label><div><button>Request price change</button></div></form></details>
-{% else %}<p>No approved items yet.</p>{% endfor %}
-{% if profile.status in ['approved','pending'] %}
-<details><summary>Submit a new item</summary>
-<form method="post" class="field-grid"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="price">
-<label>Item name<input name="name" maxlength="80" required></label><label>Proposed price (₦)<input type="number" name="price" min="0.01" step="0.01" required></label>
-<label>Description<input name="description" maxlength="240"></label><label>Reason<input name="reason" maxlength="400" required></label><div><button>Submit for school approval</button></div></form></details>
-{% endif %}
-<h3>Price request history</h3>
-{% for item in requests %}<p>{{ item.name }} · {% if item.previous_price is not none %}{{ item.previous_price|money }} → {% endif %}{{ item.price|money }} · <strong>{{ item.status|title }}</strong>{% if item.decision_reason %} · {{ item.decision_reason }}{% endif %}</p>{% else %}<p>No price requests yet.</p>{% endfor %}
-</section>
 
 {% elif view == 'sales' %}
 <section class="pilot-card" id="sales"><div class="pilot-actions"><h2>Confirmed sales</h2><output id="sales-update" aria-live="polite" data-endpoint="{{ url_for('campus.vendor_status') }}" data-reference="{{ sales[0].ref if sales else '' }}"></output><a href="{{ url_for('campus.vendor_portal',view='sales') }}">Refresh</a></div>
 <div class="scroll"><table><thead><tr><th>Item</th><th>Gross</th><th>Vendor share</th><th>Confirmed (WAT)</th><th>Reference</th></tr></thead><tbody>
-{% for sale in sales %}<tr><td>{{ sale.item_name }} × {{ sale.quantity }}</td><td>{{ sale.gross|money }}</td><td>{{ sale.vendor_share|money }}</td><td>{{ sale.earned_at[:16]|replace('T',' ') }}</td><td>{{ sale.ref }}</td></tr>
+{% for sale in sales %}<tr><td>{{ 'Counter payment' if sale.item_name == 'Counter payment' else sale.item_name ~ ' × ' ~ sale.quantity }}</td><td>{{ sale.gross|money }}</td><td>{{ sale.vendor_share|money }}</td><td>{{ sale.earned_at[:16]|replace('T',' ') }}</td><td>{{ sale.ref }}</td></tr>
 {% else %}<tr><td colspan="5">No confirmed payments yet.</td></tr>{% endfor %}
 </tbody></table></div></section>
 
 {% elif view == 'payouts' %}
-<section class="pilot-card" id="payouts"><h2>Friday withdrawals</h2><p>Current eligible balance <strong>{{ eligible|money }}</strong>{% if last4 %} · Registered account ending {{ last4 }}{% endif %}</p>
+<section class="pilot-card" id="payouts"><h2>Friday withdrawals</h2><p>Available wallet balance <strong>{{ eligible|money }}</strong> · Current school commission {{ rate|percent }} on counter earnings at withdrawal{% if last4 %} · Registered account ending {{ last4 }}{% endif %}</p>
 {% if friday and profile.status == 'approved' and profile.bank_verified and eligible %}
 <form method="post" class="field-grid"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="withdraw">
-<label>Amount (₦)<input type="number" name="amount" min="0.01" step="0.01" required></label><label>Last four digits of beneficiary account<input name="bank_confirm" inputmode="numeric" pattern="[0-9]{4}" required></label><div><button>Request withdrawal</button></div></form>
+<label>Gross amount to withdraw (₦)<input type="number" name="amount" min="0.01" step="0.01" required></label><label>Last four digits of beneficiary account<input name="bank_confirm" inputmode="numeric" pattern="[0-9]{4}" required></label><div><button>Request withdrawal</button></div></form>
 {% else %}<p>Submit a request on Friday after the school has approved your beneficiary and you have eligible earnings.</p>{% endif %}
-<div class="scroll"><table><thead><tr><th>Amount</th><th>Status</th><th>Requested (WAT)</th><th>School decision</th><th>Provider reference</th></tr></thead><tbody>
-{% for payout in payouts %}<tr><td>{{ payout.amount|money }}</td><td>{{ payout.status|title }}</td><td>{{ payout.requested_at[:16]|replace('T',' ') }}</td><td>{{ payout.reason }}</td><td>{{ payout.provider_id or 'Pending' }}</td></tr>
-{% else %}<tr><td colspan="5">No withdrawal requests yet.</td></tr>{% endfor %}</tbody></table></div>
+<div class="scroll"><table><thead><tr><th>Wallet amount</th><th>School deduction</th><th>Net payout</th><th>Status</th><th>Requested (WAT)</th><th>School decision</th><th>Provider reference</th></tr></thead><tbody>
+{% for payout in payouts %}<tr><td>{{ (payout.gross if payout.gross is not none else payout.amount)|money }}</td><td>{{ (payout.school_share or 0)|money }}</td><td>{{ payout.amount|money }}</td><td>{{ payout.status|title }}</td><td>{{ payout.requested_at[:16]|replace('T',' ') }}</td><td>{{ payout.reason }}</td><td>{{ payout.provider_id or 'Pending' }}</td></tr>
+{% else %}<tr><td colspan="7">No withdrawal requests yet.</td></tr>{% endfor %}</tbody></table></div>
 </section>
 
 {% elif view == 'cases' %}

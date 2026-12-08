@@ -20,12 +20,12 @@ ISSUES = ('Cash or personal transfer requested', 'Overcharging', 'Receipt refuse
 RESERVED = ('requested', 'hold', 'second approval', 'approved', 'submitting', 'processing', 'paid')
 
 VENDOR_VIEWS = (
-    ('overview', 'Overview'), ('qr', 'Payment QR'), ('catalogue', 'Catalogue'),
+    ('overview', 'Overview'), ('qr', 'Payment QR'),
     ('sales', 'Sales'), ('payouts', 'Withdrawals'), ('cases', 'Compliance'),
 )
 SCHOOL_VIEWS = (
     ('overview', 'Overview'), ('collections', 'Collections'), ('vendors', 'Vendors'),
-    ('pricing', 'Price approvals'), ('payouts', 'Withdrawals'), ('compliance', 'Compliance'),
+    ('weekly', 'Weekly balances'), ('payouts', 'Withdrawals'), ('compliance', 'Compliance'),
     ('reports', 'Reports'), ('audit', 'Audit trail'),
 )
 STUDENT_VIEWS = (('overview', 'Overview'), ('vendors', 'Find vendors'), ('receipts', 'Receipts'), ('help', 'Help'))
@@ -179,25 +179,46 @@ def scope(*roles):
     return member
 
 
-def eligibility_time(when):
-    if when.weekday() != 4:
-        return when
-    close = db().execute('SELECT close FROM settings WHERE id=1').fetchone()['close']
-    return min(when, core().cutoff(when.date().isoformat(), close))
-
+def wallet_parts(vendor, as_of):
+    sales = db().execute("""
+        SELECT COALESCE(SUM(CASE WHEN o.item IS NULL THEN a.vendor_share ELSE 0 END),0) AS counter_balance,
+               COALESCE(SUM(CASE WHEN o.item IS NOT NULL THEN a.vendor_share ELSE 0 END),0) AS legacy_balance
+        FROM payment_allocations a JOIN guest_orders o ON o.ref=a.ref
+        WHERE a.vendor=? AND a.earned_at<? AND o.mode=?
+        """, (vendor, as_of, pilot_mode())).fetchone()
+    refunds = db().execute("""
+        SELECT COALESCE(SUM(CASE WHEN o.item IS NULL THEN x.vendor_share ELSE 0 END),0) AS counter_balance,
+               COALESCE(SUM(CASE WHEN o.item IS NOT NULL THEN x.vendor_share ELSE 0 END),0) AS legacy_balance
+        FROM payment_adjustments x JOIN guest_orders o ON x.ref=o.ref
+        WHERE o.vendor=? AND x.created_at<? AND o.mode=?
+        """, (vendor, as_of, pilot_mode())).fetchone()
+    counter = int(sales['counter_balance'] - refunds['counter_balance'])
+    legacy = int(sales['legacy_balance'] - refunds['legacy_balance'])
+    requests = db().execute("""SELECT p.amount,p.status,d.gross,d.counter_gross FROM payout_requests p
+                            LEFT JOIN payout_deductions d ON d.payout=p.id WHERE p.vendor=?""", (vendor,)).fetchall()
+    for row in requests:
+        if row['status'] in RESERVED:
+            if row['gross'] is None:
+                legacy -= row['amount']
+            else:
+                counter -= row['counter_gross']
+                legacy -= row['gross'] - row['counter_gross']
+    return counter, legacy
 
 
 def settled_balance(vendor, as_of):
-    totals = db().execute("""
-        SELECT COALESCE(SUM(a.vendor_share),0) AS total FROM payment_allocations a
-        JOIN guest_orders o ON o.ref=a.ref WHERE a.vendor=? AND a.earned_at<? AND o.mode=?
-        """, (vendor, as_of, pilot_mode())).fetchone()
-    deductions = db().execute("""
-        SELECT COALESCE(SUM(x.vendor_share),0) AS total FROM payment_adjustments x
-        JOIN guest_orders o ON x.ref=o.ref WHERE o.vendor=? AND x.created_at<? AND o.mode=?
-        """, (vendor, as_of, pilot_mode())).fetchone()
-    requests = db().execute('SELECT amount,status FROM payout_requests WHERE vendor=?', (vendor,)).fetchall()
-    return totals['total'] - deductions['total'] - sum(r['amount'] for r in requests if r['status'] in RESERVED)
+    return sum(wallet_parts(vendor, as_of))
+
+
+def withdrawal_rate():
+    return db().execute('SELECT rate FROM withdrawal_commission_policy WHERE id=1').fetchone()['rate']
+
+
+def payout_split(gross, legacy_balance, rate):
+    counter = gross - min(gross, max(0, legacy_balance))
+    deduction, _ = core().split(counter, rate)
+    return counter, deduction, gross - deduction
+
 
 
 def public_vendors():
@@ -221,32 +242,24 @@ def shop(vendor):
             with write():
                 if not verified_vendor(vendor):
                     abort(404)
-                item = db().execute('SELECT * FROM approved_items WHERE vendor=? AND id=?',
-                                    (vendor, request.form.get('item'))).fetchone()
-                if not item or item['revision'] != request.form.get('revision'):
-                    raise ValueError('The catalogue changed. Review the current price before continuing.')
-                qty = request.form.get('quantity', type=int)
-                if qty is None or not 1 <= qty <= 99 or qty * item['price'] > core().MAX_PAYMENT:
-                    raise ValueError('Choose an eligible quantity from 1 to 99.')
+                price = amount(request.form.get('amount', ''))
                 stamp = now()
                 nonce = request.form.get('quote_nonce', '')
                 if len(nonce) != 32:
-                    raise ValueError('Reload the vendor catalogue before starting checkout.')
+                    raise ValueError('Reload the stand payment page before continuing.')
                 ref = 'QT-' + hmac.new(core().app.secret_key.encode(),
-                    f"{session['csrf']}:{nonce}:{item['revision']}:{qty}".encode(), sha256).hexdigest()[:32]
+                    f"{session['csrf']}:{nonce}:{vendor}:{price}".encode(), sha256).hexdigest()[:32]
                 db().execute("""INSERT INTO guest_orders
                     (ref,vendor,item,revision,item_name,unit_price,quantity,amount,currency,mode,status,created_at,expires_at)
-                    VALUES (?,?,?,?,?,?,?,?,'NGN',?,'pending',?,?) ON CONFLICT DO NOTHING""",
-                    (ref, vendor, item['id'], item['revision'], item['name'], item['price'], qty, qty * item['price'],
-                     pilot_mode(), stamp.isoformat(), (stamp + timedelta(minutes=15)).isoformat()))
+                    VALUES (?,?,NULL,'counter','Counter payment',?,1,?,'NGN',?,'pending',?,?) ON CONFLICT DO NOTHING""",
+                    (ref, vendor, price, price, pilot_mode(), stamp.isoformat(), (stamp + timedelta(minutes=15)).isoformat()))
                 if g.account and g.account['role'] == 'student':
                     db().execute('INSERT INTO student_checkout_links VALUES (?,?) ON CONFLICT DO NOTHING',
                                  (ref, g.account['id']))
             return redirect(url_for('campus.checkout', ref=ref))
         except ValueError as error:
             flash(str(error), 'error')
-    items = db().execute('SELECT * FROM approved_items WHERE vendor=? ORDER BY name,id', (vendor,)).fetchall()
-    return render_template('pilot_shop.html', shop=shop, items=items, quote_nonce=secrets.token_hex(16), sandbox=pilot_mode() == 'sandbox')
+    return render_template('pilot_shop.html', shop=shop, quote_nonce=secrets.token_hex(16), sandbox=pilot_mode() == 'sandbox')
 
 
 def order_for(ref):
@@ -266,7 +279,7 @@ def credit_payment(order, provider_id, method, fees, net):
     if order['status'] not in {'pending', 'processing', 'failed'}:
         raise ProviderError('This payment cannot be credited.')
     stamp = now().isoformat()
-    school, vendor = core().split(order['amount'], 1500)
+    school, vendor = (0, order['amount']) if order['item'] is None else core().split(order['amount'], 1500)
     db().execute("UPDATE guest_orders SET status='confirmed',provider_id=?,method=?,confirmed_at=? WHERE ref=?",
                  (provider_id, method, stamp, order['ref']))
     db().execute('INSERT INTO payment_allocations VALUES (?,?,?,?,?,?,?,?)',
@@ -300,15 +313,20 @@ def store_transfer_account(order, response):
         audit('transfer_account_issued', order['ref'])
 
 
+def quote_expired(order):
+    if now() >= datetime.fromisoformat(order['expires_at']) or not verified_vendor(order['vendor']):
+        return True
+    if order['item'] is None:
+        return False
+    item = db().execute('SELECT revision FROM approved_items WHERE id=?', (order['item'],)).fetchone()
+    return not item or item['revision'] != order['revision']
+
+
 @campus.route('/checkout/<ref>', methods=['GET', 'POST'])
 def checkout(ref):
     order = order_for(ref)
     if request.method == 'GET' or order['status'] == 'confirmed':
-        item = db().execute('SELECT revision FROM approved_items WHERE id=?', (order['item'],)).fetchone()
-        expired = order['status'] == 'pending' and (
-            now() >= datetime.fromisoformat(order['expires_at']) or not item or item['revision'] != order['revision']
-            or not verified_vendor(order['vendor'])
-        )
+        expired = order['status'] == 'pending' and quote_expired(order)
         reversals = db().execute('SELECT kind,amount,created_at FROM payment_adjustments WHERE ref=? ORDER BY created_at',
                                  (ref,)).fetchall()
         transfer = checkout_transfer(ref)
@@ -332,10 +350,8 @@ def checkout(ref):
             api = provider()
         with write():
             order = order_for(ref)
-            item = db().execute('SELECT revision FROM approved_items WHERE id=?', (order['item'],)).fetchone()
-            if (not item or item['revision'] != order['revision'] or not verified_vendor(order['vendor'])
-                    or now() >= datetime.fromisoformat(order['expires_at'])):
-                raise ValueError('This quote expired or changed. Open the vendor catalogue for the latest price.')
+            if quote_expired(order):
+                raise ValueError('This payment request expired. Return to the stand page to start again.')
             if order['mode'] == 'sandbox':
                 credit_payment(order, 'sandbox:' + ref, 'Sandbox', 0, order['amount'])
                 return redirect(url_for('campus.checkout', ref=ref))
@@ -484,27 +500,7 @@ def vendor_portal():
         try:
             with write():
                 current = db().execute('SELECT * FROM pilot_vendors WHERE vendor=?', (vendor,)).fetchone()
-                if operation == 'price':
-                    if not current or current['status'] not in {'approved', 'pending'}:
-                        raise ValueError('An active vendor application is required.')
-                    item_id = request.form.get('item') or None
-                    item = db().execute('SELECT * FROM approved_items WHERE id=? AND vendor=?',
-                                        (item_id, vendor)).fetchone() if item_id else None
-                    if item_id and not item:
-                        abort(404)
-                    if item and db().execute("SELECT 1 FROM price_requests WHERE item=? AND status='pending'", (item_id,)).fetchone():
-                        raise ValueError('This item already has a price request under review.')
-                    name = item['name'] if item else message(request.form.get('name'), 80)
-                    description = item['description'] if item else message(request.form.get('description'), 240, required=False)
-                    price, reason = amount(request.form.get('price')), message(request.form.get('reason'), 400)
-                    ref = identifier('PRICE-')
-                    db().execute("""INSERT INTO price_requests
-                        (id,vendor,item,name,description,price,previous_price,reason,requested_by,requested_at,status)
-                        VALUES (?,?,?,?,?,?,?,?,?,?,'pending')""",
-                        (ref, vendor, item_id, name, description, price, item['price'] if item else None,
-                         reason, g.account['id'], now().isoformat()))
-                    audit('price_request', ref, reason)
-                elif operation == 'withdraw':
+                if operation == 'withdraw':
                     when = now()
                     if when.weekday() != 4:
                         raise ValueError('Withdrawal requests open on Fridays, West Africa Time.')
@@ -515,14 +511,20 @@ def vendor_portal():
                     requested = amount(request.form.get('amount'))
                     if request.form.get('bank_confirm') != account_number(current['bank_account'])[-4:]:
                         raise ValueError('Confirm the last four digits of the registered account.')
-                    if requested > settled_balance(vendor, eligibility_time(when).isoformat()):
+                    counter, legacy = wallet_parts(vendor, when.isoformat())
+                    if requested > counter + legacy:
                         raise ValueError('The requested amount exceeds eligible earnings.')
+                    rate = withdrawal_rate()
+                    counter_used, deduction, net = payout_split(requested, legacy, rate)
+                    if not net:
+                        raise ValueError('The commission leaves no amount to pay. Contact the school.')
                     ref = identifier('PAY-')
                     db().execute("""INSERT INTO payout_requests
                         (id,vendor,amount,bank_code,bank_account,status,requested_at,requested_by)
                         VALUES (?,?,?,?,?,'requested',?,?)""",
-                        (ref, vendor, requested, current['bank_code'], current['bank_account'], when.isoformat(), g.account['id']))
-                    audit('payout_requested', ref, str(requested))
+                        (ref, vendor, net, current['bank_code'], current['bank_account'], when.isoformat(), g.account['id']))
+                    db().execute('INSERT INTO payout_deductions VALUES (?,?,?,?,?)', (ref, requested, counter_used, deduction, rate))
+                    audit('payout_requested', ref, f'Gross {requested}; school {deduction}; net {net}; rate {rate} bp')
                 elif operation == 'respond':
                     case = request.form.get('id')
                     response = message(request.form.get('response'), 1200)
@@ -544,18 +546,19 @@ def vendor_portal():
             flash('Submitted to the school.')
         except (ValueError, ProviderError) as error:
             flash(str(error), 'error')
-        destination = {'price': 'catalogue', 'withdraw': 'payouts', 'respond': 'cases', 'appeal': 'cases'}
+        destination = {'withdraw': 'payouts', 'respond': 'cases', 'appeal': 'cases'}
         return redirect(url_for('campus.vendor_portal', view=destination.get(operation, view)))
     return render_template('pilot_vendor.html', profile=profile, sandbox=pilot_mode() == 'sandbox',
         workspace='vendor', workspace_endpoint='campus.vendor_portal', views=VENDOR_VIEWS, view=view,
-        items=db().execute('SELECT * FROM approved_items WHERE vendor=? ORDER BY name', (vendor,)).fetchall(),
-        requests=db().execute('SELECT * FROM price_requests WHERE vendor=? ORDER BY requested_at DESC', (vendor,)).fetchall(),
         sales=db().execute("""SELECT o.ref,o.item_name,o.quantity,a.* FROM payment_allocations a JOIN guest_orders o ON o.ref=a.ref
                             WHERE a.vendor=? AND o.mode=? ORDER BY earned_at DESC LIMIT 40""", (vendor, pilot_mode())).fetchall(),
-        payouts=db().execute('SELECT * FROM payout_requests WHERE vendor=? ORDER BY requested_at DESC', (vendor,)).fetchall(),
+        payouts=db().execute('''SELECT p.*,d.gross,d.school_share,d.rate FROM payout_requests p
+                            LEFT JOIN payout_deductions d ON d.payout=p.id WHERE p.vendor=? ORDER BY p.requested_at DESC''',
+                            (vendor,)).fetchall(),
+        rate=withdrawal_rate(),
         cases=db().execute('SELECT * FROM compliance_cases WHERE vendor=? ORDER BY created_at DESC', (vendor,)).fetchall(),
         actions=db().execute('SELECT * FROM vendor_actions WHERE vendor=? ORDER BY created_at DESC', (vendor,)).fetchall(),
-        eligible=max(0, settled_balance(vendor, eligibility_time(now()).isoformat())),
+        eligible=max(0, settled_balance(vendor, now().isoformat())),
         last4=account_number(profile['bank_account'])[-4:] if profile['bank_account'] else '',
         friday=now().weekday() == 4)
 
@@ -631,6 +634,8 @@ def reconcile_payout(payout):
 
 def send_payout(ref):
     scope('super', 'bursar')
+    if now().weekday() != 4:
+        raise ValueError('Withdrawals can only be paid on Friday, West Africa Time.')
     with write():
         payout = db().execute('SELECT * FROM payout_requests WHERE id=?', (ref,)).fetchone()
         if not payout or payout['status'] != 'approved':
@@ -680,33 +685,6 @@ def vendor_review(vendor, decision, reason):
     db().execute('UPDATE pilot_vendors SET status=?,reason=?,bank_verified=? WHERE vendor=?',
                  (state, reason, verified, vendor))
     audit('vendor_' + state, vendor, reason)
-
-
-def price_review(ref, decision, reason):
-    scope('super')
-    change = db().execute("SELECT * FROM price_requests WHERE id=? AND status='pending'", (ref,)).fetchone()
-    if not change:
-        raise ValueError('This price request has already been reviewed.')
-    stamp = now().isoformat()
-    if decision == 'approve':
-        if not verified_vendor(change['vendor']):
-            raise ValueError('Approve the vendor profile before approving its catalogue.')
-        if change['item']:
-            item = db().execute('SELECT price FROM approved_items WHERE id=? AND vendor=?',
-                                (change['item'], change['vendor'])).fetchone()
-            if not item or item['price'] != change['previous_price']:
-                raise ValueError('The underlying price has changed. Request a new review.')
-            db().execute('UPDATE approved_items SET price=?,revision=?,effective_at=? WHERE id=?',
-                         (change['price'], ref, stamp, change['item']))
-        else:
-            db().execute('INSERT INTO approved_items VALUES (?,?,?,?,?,?,?)',
-                         (identifier('ITEM-'), change['vendor'], change['name'], change['description'],
-                          change['price'], ref, stamp))
-    elif decision != 'reject':
-        abort(400)
-    db().execute('UPDATE price_requests SET status=?,reviewed_by=?,reviewed_at=?,decision_reason=? WHERE id=?',
-                 ('approved' if decision == 'approve' else 'rejected', g.account['id'], stamp, reason, ref))
-    audit('price_' + decision, ref, reason)
 
 
 def case_review(ref, operation, reason):
@@ -768,7 +746,8 @@ def adjust(ref, reason):
                             FROM payment_adjustments WHERE ref=?""", (ref,)).fetchone()
     if value + prior['gross'] > sale['gross']:
         raise ValueError('The adjustment exceeds the original payment.')
-    school_total, _ = core().split(value + prior['gross'], 1500)
+    order = order_for(ref)
+    school_total = core().split(value + prior['gross'], 1500)[0] if order['item'] else 0
     school = school_total - prior['school']
     db().execute('INSERT INTO payment_adjustments VALUES (?,?,?,?,?,?,?,?,?,?)',
                  (identifier('ADJ-'), ref, kind, value, value-school, school, reason, evidence, g.account['id'], now().isoformat()))
@@ -851,6 +830,60 @@ def proposed_subscription(earnings):
     return 1_500_000 if earnings <= 150_000_000 else 2_000_000
 
 
+def weekly_balances(vendors):
+    today = now()
+    selected = request.args.get('week')
+    try:
+        date = core().day(selected) if selected else today.date()
+    except ValueError:
+        abort(400, 'Choose a valid date for the week.')
+    monday = date - timedelta(days=date.weekday())
+    end = monday + timedelta(days=7)
+    start_key, end_key = monday.isoformat(), end.isoformat()
+    sales = db().execute("""
+        SELECT a.vendor,COUNT(*) AS count,SUM(a.gross) AS gross FROM payment_allocations a
+        JOIN guest_orders o ON o.ref=a.ref
+        WHERE a.earned_at>=? AND a.earned_at<? AND o.mode=? GROUP BY a.vendor
+        """, (start_key, end_key, pilot_mode())).fetchall()
+    refunds = db().execute("""
+        SELECT o.vendor,SUM(x.amount) AS refunded FROM payment_adjustments x
+        JOIN guest_orders o ON o.ref=x.ref
+        WHERE x.created_at>=? AND x.created_at<? AND o.mode=? GROUP BY o.vendor
+        """, (start_key, end_key, pilot_mode())).fetchall()
+    deductions = db().execute("""
+        SELECT p.vendor,SUM(d.school_share) AS commission FROM payout_deductions d
+        JOIN payout_requests p ON p.id=d.payout
+        WHERE p.completed_at>=? AND p.completed_at<? AND p.status='paid' GROUP BY p.vendor
+        """, (start_key, end_key)).fetchall()
+    collected = {row['vendor']: row for row in sales}
+    reversed_amount = {row['vendor']: int(row['refunded']) for row in refunds}
+    retained = {row['vendor']: int(row['commission']) for row in deductions}
+    return {'start': monday, 'end': end-timedelta(days=1), 'previous': monday-timedelta(days=7), 'next': end,
+            'rows': [(vendor, int(collected[vendor['id']]['gross']) if vendor['id'] in collected else 0,
+                      collected[vendor['id']]['count'] if vendor['id'] in collected else 0,
+                      reversed_amount.get(vendor['id'], 0), retained.get(vendor['id'], 0),
+                      max(0, settled_balance(vendor['id'], today.isoformat()))) for vendor in vendors]}
+
+
+@campus.get('/school/weekly.csv')
+@require_role('admin')
+def weekly_export():
+    scope('super', 'bursar', 'approver')
+    vendors = db().execute("""SELECT v.id,v.name,p.status FROM vendors v
+                            JOIN pilot_vendors p ON p.vendor=v.id ORDER BY v.name""").fetchall()
+    week = weekly_balances(vendors)
+    stream = io.StringIO()
+    rows = csv.writer(stream)
+    rows.writerow(['Week beginning (WAT)', 'Vendor', 'Status', 'Payments', 'Weekly gross NGN',
+                   'Refunds NGN', 'School deductions paid NGN', 'Available wallet now NGN'])
+    from flutterwave import naira
+    for vendor, gross, count, refunds, deductions, wallet in week['rows']:
+        rows.writerow([week['start'].isoformat(), spreadsheet_text(vendor['name']), vendor['status'],
+                       count, naira(gross), naira(refunds), naira(deductions), naira(wallet)])
+    return Response(stream.getvalue(), mimetype='text/csv',
+                    headers={'Content-Disposition': f"attachment; filename=weekly-balances-{week['start']}.csv"})
+
+
 @campus.route('/school', methods=['GET', 'POST'])
 @require_role('admin')
 def school():
@@ -876,8 +909,12 @@ def school():
                 with write():
                     if operation == 'vendor':
                         vendor_review(request.form.get('id', type=int), decision, reason)
-                    elif operation == 'price':
-                        price_review(ref, decision, reason)
+                    elif operation == 'commission':
+                        scope('super')
+                        value = core().amount_in_minor_units(request.form.get('rate', ''), 10000)
+                        previous = withdrawal_rate()
+                        db().execute('UPDATE withdrawal_commission_policy SET rate=? WHERE id=1', (value,))
+                        audit('withdrawal_commission_updated', 'policy', f'{previous} → {value} basis points · {reason}')
                     elif operation == 'payout':
                         payout_review(ref, decision, reason)
                     elif operation in {'case_decide', 'case_action'}:
@@ -891,7 +928,7 @@ def school():
             flash('Decision recorded.')
         except (ValueError, ProviderError) as error:
             flash(str(error), 'error')
-        destination = {'vendor': 'vendors', 'price': 'pricing', 'payout': 'payouts', 'send': 'payouts',
+        destination = {'vendor': 'vendors', 'commission': 'weekly', 'payout': 'payouts', 'send': 'payouts',
                        'reconcile': 'payouts', 'reconcile_collection': 'collections', 'case_decide': 'compliance',
                        'case_action': 'compliance', 'appeal': 'compliance', 'adjust': 'reports'}
         return redirect(url_for('campus.school', view=destination.get(operation, view)))
@@ -905,13 +942,14 @@ def school():
     monthly = {row['vendor']: row['earnings'] for row in monthly}
     return render_template('pilot_school.html', sales=sales[:100], days=days, products=products, methods=methods,
         workspace='school', workspace_endpoint='campus.school', views=SCHOOL_VIEWS, view=view,
+        weekly=weekly_balances(vendors) if view == 'weekly' else None,
+        commission_rate=withdrawal_rate(), friday=now().weekday() == 4,
         totals=totals, vendors=vendors, stats=stats, member=member, indicators=activity_indicators(vendors), sandbox=pilot_mode() == 'sandbox',
         subscriptions=[(v, monthly.get(v['id'], 0), proposed_subscription(monthly.get(v['id'], 0))) for v in vendors],
-        prices=db().execute("""SELECT r.*,v.name AS vendor_name FROM price_requests r JOIN vendors v ON v.id=r.vendor
-                              ORDER BY requested_at DESC""").fetchall(),
         payouts=db().execute("""SELECT p.id,p.amount,p.status,p.reason,p.provider_id,p.provider_fee,p.requested_at,
-                                p.reviewer,p.second_reviewer,v.name FROM payout_requests p JOIN vendors v ON v.id=p.vendor
-                                ORDER BY requested_at DESC""").fetchall(),
+                                p.reviewer,p.second_reviewer,v.name,d.gross,d.school_share,d.rate
+                                FROM payout_requests p JOIN vendors v ON v.id=p.vendor
+                                LEFT JOIN payout_deductions d ON d.payout=p.id ORDER BY requested_at DESC""").fetchall(),
         cases=db().execute("""SELECT c.*,v.name FROM compliance_cases c JOIN vendors v ON v.id=c.vendor
                               ORDER BY created_at DESC""").fetchall(),
         actions=db().execute("""SELECT a.*,v.name FROM vendor_actions a JOIN vendors v ON v.id=a.vendor

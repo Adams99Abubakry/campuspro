@@ -6,7 +6,7 @@
   <div class="home-copy">
     <p class="overline">The official campus checkout</p>
     <h1>Pay at the counter, <em>from your phone.</em></h1>
-    <p>Scan the vendor’s official QR code, select an item at its school-approved price, and get a receipt after payment is confirmed. No student account or stored-value wallet required.</p>
+    <p>Scan the vendor’s official QR code, enter the total agreed at the stand, and get a receipt after payment is confirmed. No student account or stored-value wallet required.</p>
     <div class="pilot-actions"><a class="button" href="{{ url_for('campus.directory') }}">Find a campus vendor <span aria-hidden="true">→</span></a><a class="underlink" href="#how">See how it works</a></div>
   </div>
   <div class="home-image">
@@ -18,13 +18,13 @@
   <div><p class="overline">How it works</p><h2>From QR scan to verified receipt</h2></div>
   <ol>
     <li><span>01</span><h3>Find the official QR</h3><p>Scan the code at the vendor’s stand. Check the vendor name and campus location on the payment page.</p></li>
-    <li><span>02</span><h3>Review your total</h3><p>Choose an approved product or service and quantity. The total is shown before you continue to checkout.</p></li>
+    <li><span>02</span><h3>Review your total</h3><p>Tell the vendor what you need. They give you the price, and you enter that amount yourself.</p></li>
     <li><span>03</span><h3>Keep the receipt</h3><p>Wait for confirmation before collecting your purchase. Save your receipt link so you can retrieve the reference or report a problem later.</p></li>
   </ol>
 </section>
 <section id="about" class="home-about">
-  <div><p class="overline">About QuadTally</p><h2>A shared record of campus purchases</h2><p>QuadTally brings approved prices, vendor payments and school oversight into one campus service. A receipt ties each confirmed payment to the right vendor and item.</p></div>
-  <div><h3>For campus businesses</h3><p>Register a stand, submit a catalogue for school approval, and display your official payment QR. Track confirmed sales and Friday withdrawal requests.</p><a class="underlink" href="{{ url_for('campus.apply') }}">Apply as a vendor →</a></div>
-  <div><h3>For the institution</h3><p>Review vendors and pricing, handle complaints, reconcile collections, and authorise payouts under school policy.</p><a class="underlink" href="{{ url_for('login') }}">Open the school workspace →</a></div>
+  <div><p class="overline">About QuadTally</p><h2>A shared record of campus purchases</h2><p>QuadTally brings stand registration, vendor payments and school oversight into one campus service. A receipt ties each confirmed payment to the right vendor and amount.</p></div>
+  <div><h3>For campus businesses</h3><p>Register your stand. Once the school approves it, display your payment QR and track confirmed sales and Friday withdrawals.</p><a class="underlink" href="{{ url_for('campus.apply') }}">Apply as a vendor →</a></div>
+  <div><h3>For the institution</h3><p>Approve stands, see weekly vendor totals, set the withdrawal commission, and review Friday payouts.</p><a class="underlink" href="{{ url_for('login') }}">Open the school workspace →</a></div>
 </section>
 {% endblock %}

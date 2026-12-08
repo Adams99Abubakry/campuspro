@@ -7,15 +7,15 @@
 {% endmacro %}
 {% block workspace_content %}
 {% if view == 'overview' %}
-<section class="desk-hero"><p class="overline">Institution workspace</p><h1>School operations</h1><p>Track campus collections, approve vendors and prices, and review Friday withdrawals.</p></section>
+<section class="desk-hero"><p class="overline">Institution workspace</p><h1>School operations</h1><p>Track campus collections, approve stands, and review Friday withdrawals.</p></section>
 <div class="desk-metrics">
 {{ metric('Verified collections', totals.gross|money, 'Confirmed payments') }}
 {{ metric('Approved vendors', vendors|selectattr('status','equalto','approved')|list|length, 'Visible to students') }}
-{{ metric('Pending price decisions', prices|selectattr('status','equalto','pending')|list|length, 'Catalogue review queue') }}
+{{ metric('School withdrawal rate', commission_rate|percent, 'Deducted when vendors withdraw counter earnings') }}
 </div>
 <div class="desk-shortcuts">
 {{ shortcut(workspace_endpoint,'vendors','Review vendor applications','Check business, stand and beneficiary details') }}
-{{ shortcut(workspace_endpoint,'pricing','Review pricing','Approve new items and price changes') }}
+{{ shortcut(workspace_endpoint,'weekly','Weekly vendor balances','See weekly takings and manage school commission') }}
 {{ shortcut(workspace_endpoint,'payouts','Open withdrawal queue','Review requests and track payout progress') }}
 </div>
 <section class="pilot-card"><div class="desk-section-heading"><h2>Recent verified payments</h2><a href="{{ url_for(workspace_endpoint,view='collections') }}">View collections →</a></div>
@@ -25,15 +25,15 @@
 {% endif %}
 {% if view == 'collections' %}
 <section class="pilot-card" id="collections"><h2>Verified collections</h2>
-<div class="pilot-metrics">{% for label,value in [('Gross sales',totals.gross),('Vendor earnings',totals.vendor_share),('School commission',totals.school_share),('Collection fees recorded',totals.fees),('Provider net recorded',totals.provider_net)] %}<div><span>{{ label }}</span><strong>{{ value|money }}</strong></div>{% endfor %}</div>
-<p>{{ totals.unreconciled }} payments awaiting provider net reconciliation. School money after recorded collection fees · {{ (totals.school_share-totals.fees)|money }}.</p>
+<div class="pilot-metrics">{% for label,value in [('Gross sales',totals.gross),('Vendor earnings',totals.vendor_share),('Commission at payment',totals.school_share),('Collection fees recorded',totals.fees),('Provider net recorded',totals.provider_net)] %}<div><span>{{ label }}</span><strong>{{ value|money }}</strong></div>{% endfor %}</div>
+<p>{{ totals.unreconciled }} payments awaiting provider net reconciliation. Commission at payment after recorded collection fees · {{ (totals.school_share-totals.fees)|money }}.</p>
 <form class="field-grid" method="get"><input name="view" type="hidden" value="collections">
 <label>From<input type="date" name="start" value="{{ request.args.get('start','') }}"></label><label>Through<input type="date" name="end" value="{{ request.args.get('end','') }}"></label>
 <label>Vendor<select name="vendor"><option value="">All vendors</option>{% for vendor in vendors %}<option value="{{ vendor.id }}" {% if request.args.get('vendor') == vendor.id|string %}selected{% endif %}>{{ vendor.name }}</option>{% endfor %}</select></label>
 <label>Category<select name="category"><option value="">All categories</option>{% for category in vendors|map(attribute='category')|unique %}<option {% if request.args.get('category') == category %}selected{% endif %}>{{ category }}</option>{% endfor %}</select></label><label>Group sales by<select name="group">{% for group in ['day','week','month'] %}<option {% if request.args.get('group','day') == group %}selected{% endif %}>{{ group }}</option>{% endfor %}</select></label><div><button>Apply filters</button></div></form>
 <div class="pilot-actions">{% for format in ['csv','xlsx','pdf'] %}<a href="{{ url_for('campus.export',format=format,start=request.args.get('start'),end=request.args.get('end'),vendor=request.args.get('vendor'),category=request.args.get('category')) }}">Download {{ format|upper }}</a>{% endfor %}</div>
-<div class="scroll"><table><thead><tr><th>Reference</th><th>Vendor</th><th>Item</th><th>Gross</th><th>Vendor</th><th>School</th><th>Fee</th><th>Provider net</th><th>Confirmed (WAT)</th></tr></thead><tbody>
-{% for sale in sales %}<tr><td>{{ sale.ref }}</td><td>{{ sale.name }}</td><td>{{ sale.item_name }} × {{ sale.quantity }}</td><td>{{ sale.gross|money }}</td><td>{{ sale.vendor_share|money }}</td><td>{{ sale.school_share|money }}</td><td>{{ sale.fees|money if sale.fees is not none else 'Pending' }}</td><td>{{ sale.provider_net|money if sale.provider_net is not none else 'Pending' }}</td><td>{{ sale.earned_at[:16]|replace('T',' ') }}</td></tr>
+<div class="scroll"><table><thead><tr><th>Reference</th><th>Vendor</th><th>Payment</th><th>Gross</th><th>Vendor</th><th>School</th><th>Fee</th><th>Provider net</th><th>Confirmed (WAT)</th></tr></thead><tbody>
+{% for sale in sales %}<tr><td>{{ sale.ref }}</td><td>{{ sale.name }}</td><td>{{ sale.item_name }}{% if sale.item_name != 'Counter payment' %} × {{ sale.quantity }}{% endif %}</td><td>{{ sale.gross|money }}</td><td>{{ sale.vendor_share|money }}</td><td>{{ sale.school_share|money }}</td><td>{{ sale.fees|money if sale.fees is not none else 'Pending' }}</td><td>{{ sale.provider_net|money if sale.provider_net is not none else 'Pending' }}</td><td>{{ sale.earned_at[:16]|replace('T',' ') }}</td></tr>
 {% else %}<tr><td colspan="9">No confirmed sales for these filters.</td></tr>{% endfor %}</tbody></table></div>
 {% if not sandbox and member.role in ['super','bursar'] %}
 <form method="post" class="field-grid"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="reconcile_collection"><label>Confirmed payment reference<input name="id" required></label><div><button>Check provider settlement</button></div></form>
@@ -51,19 +51,29 @@
 {% for vendor in vendors %}<details><summary>{{ vendor.name }} · {{ vendor.status|title }}</summary><p>{{ vendor.category }} · {{ vendor.location }} · {{ vendor.hours }}</p><p>{{ vendor.representative }} · {{ vendor.contact }} · Bank code {{ vendor.bank_code }}</p><p>Accepted {{ vendor.accepted_at[:16]|replace('T',' ') }} WAT {{ vendor.reason }}</p>
 {% if member.role == 'super' and vendor.status in ['pending','rejected'] %}{{ reason_form('vendor',vendor.id,['approve','reject']) }}{% endif %}</details>{% else %}<p>No vendor applications yet.</p>{% endfor %}
 </section>
-{% elif view == 'pricing' %}
-<section class="pilot-card"><h2>Catalogue and price requests</h2>
-{% for item in prices %}<details><summary>{{ item.vendor_name }} · {{ item.name }} · {{ item.status|title }}</summary><p>{% if item.previous_price is not none %}{{ item.previous_price|money }} → {% endif %}{{ item.price|money }} · {{ item.reason }}</p><p>Requested by account {{ item.requested_by }} at {{ item.requested_at[:16]|replace('T',' ') }} WAT{% if item.reviewed_by %} · Reviewed by account {{ item.reviewed_by }} at {{ item.reviewed_at[:16]|replace('T',' ') }} WAT · {{ item.decision_reason }}{% endif %}</p>
-{% if member.role == 'super' and item.status == 'pending' %}{{ reason_form('price',item.id,['approve','reject']) }}{% endif %}</details>{% else %}<p>No price requests yet.</p>{% endfor %}</section>
-
+{% elif view == 'weekly' %}
+<section class="pilot-card">
+<div class="desk-section-heading"><div><h2>Vendor accumulation</h2><p>{{ weekly.start.strftime('%d %b %Y') }} to {{ weekly.end.strftime('%d %b %Y') }} · West Africa Time</p></div>
+<div class="pilot-actions"><a href="{{ url_for(workspace_endpoint,view='weekly',week=weekly.previous.isoformat()) }}">Previous week</a><a href="{{ url_for(workspace_endpoint,view='weekly',week=weekly.next.isoformat()) }}">Next week</a><a class="button" href="{{ url_for('campus.weekly_export',week=weekly.start.isoformat()) }}">Download weekly CSV</a></div></div>
+<form class="field-grid" method="get"><input type="hidden" name="view" value="weekly"><label>Choose a date in the week<input type="date" name="week" value="{{ weekly.start.isoformat() }}" required></label><div><button>Show week</button></div></form>
+<div class="scroll"><table><thead><tr><th>Vendor or stand</th><th>Status</th><th>Payments</th><th>Weekly gross</th><th>Refunds</th><th>School deductions paid</th><th>Available wallet now</th></tr></thead><tbody>
+{% for vendor,gross,count,refunded,retained,balance in weekly.rows %}<tr><td>{{ vendor.name }}</td><td>{{ vendor.status|title }}</td><td>{{ count }}</td><td>{{ gross|money }}</td><td>{{ refunded|money }}</td><td>{{ retained|money }}</td><td>{{ balance|money }}</td></tr>
+{% else %}<tr><td colspan="7">No stands registered yet.</td></tr>{% endfor %}</tbody></table></div>
+</section>
+<section class="pilot-card"><h2>School withdrawal commission</h2><p>Current rate <strong>{{ commission_rate|percent }}</strong>. The rate is recorded when a new withdrawal is requested. Existing requests keep their recorded rate.</p>
+{% if member.role == 'super' %}
+<form method="post" class="field-grid"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="commission">
+<label>Commission percentage<input name="rate" type="number" min="0" max="100" step="0.01" value="{{ commission_rate / 100 }}" required></label>
+<label>Reason for change<input name="reason" maxlength="500" required></label><div><button>Save percentage</button></div></form>
+{% endif %}</section>
 {% elif view == 'payouts' %}
 <section class="pilot-card" id="payout-queue"><h2>Friday withdrawal requests</h2>
 {% for payout in payouts %}<details><summary>{{ payout.name }} · {{ payout.amount|money }} · {{ payout.status|title }}</summary>
-<p>Requested {{ payout.requested_at[:16]|replace('T',' ') }} WAT · {{ payout.reason }}{% if payout.provider_id %} · Transfer {{ payout.provider_id }}{% endif %}{% if payout.provider_fee is not none %} · Fee {{ payout.provider_fee|money }}{% endif %}</p>
+<p>Wallet amount {{ (payout.gross if payout.gross is not none else payout.amount)|money }} · School deduction {{ (payout.school_share or 0)|money }}{% if payout.rate is not none %} at {{ payout.rate|percent }}{% endif %} · Net payout {{ payout.amount|money }}</p><p>Requested {{ payout.requested_at[:16]|replace('T',' ') }} WAT · {{ payout.reason }}{% if payout.provider_id %} · Transfer {{ payout.provider_id }}{% endif %}{% if payout.provider_fee is not none %} · Fee {{ payout.provider_fee|money }}{% endif %}</p>
 {% if payout.status in ['requested','hold','second approval'] %}{{ reason_form('payout',payout.id,['approve','hold','reject']) }}{% endif %}
-{% if member.role in ['super','bursar'] and (payout.status == 'approved' or not sandbox and payout.status in ['submitting','processing','paid']) %}
+{% if member.role in ['super','bursar'] and (payout.status == 'approved' and friday or not sandbox and payout.status in ['submitting','processing','paid']) %}
 <form method="post" class="pilot-actions"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="{{ 'send' if payout.status == 'approved' else 'reconcile' }}"><input name="id" type="hidden" value="{{ payout.id }}"><button>{{ 'Initiate payout' if payout.status == 'approved' else 'Reconcile provider transfer' }}</button></form>{% endif %}</details>
-{% else %}<p>No withdrawal requests yet.</p>{% endfor %}</section>
+{% else %}<p>No withdrawal requests yet.</p>{% endfor %}{% if not friday %}<p>Approved withdrawals can only be paid on Fridays.</p>{% endif %}</section>
 
 {% elif view == 'compliance' %}
 <section class="pilot-card" id="compliance"><h2>Compliance and disputes</h2>

@@ -2,14 +2,14 @@
 {% block title %}Student workspace · QuadTally{% endblock %}
 {% block workspace_content %}
 {% if view == 'overview' %}
-<section class="desk-hero"><p class="overline">Student workspace</p><h1>Campus payments</h1><p>Find an approved campus vendor, review their prices and keep your receipts in one place.</p><a class="button" href="{{ url_for(workspace_endpoint,view='vendors') }}">Find a vendor →</a></section>
+<section class="desk-hero"><p class="overline">Student workspace</p><h1>Campus payments</h1><p>Find an approved campus vendor, enter the amount agreed at the stand and keep your receipts in one place.</p><a class="button" href="{{ url_for(workspace_endpoint,view='vendors') }}">Find a vendor →</a></section>
 <div class="desk-metrics">
 {{ metric('Approved vendors', vendors|length, 'Browse verified campus stands') }}
 {{ metric('Recent checkouts', checkouts|length, 'Started while signed in') }}
 {{ metric('Saved receipts', (checkouts|selectattr('status','equalto','confirmed')|list|length) + (payments|rejectattr('reversed')|list|length), 'Confirmed checkouts and previous account payments') }}
 </div>
 <div class="desk-shortcuts">
-{{ shortcut(workspace_endpoint,'vendors','Browse campus vendors','See locations and approved catalogues') }}
+{{ shortcut(workspace_endpoint,'vendors','Browse campus vendors','See locations and stand payment pages') }}
 {{ shortcut(workspace_endpoint,'receipts','Open payment history','Resume a checkout or view a receipt') }}
 {{ shortcut(workspace_endpoint,'help','Get payment help','See how transfers and confirmations work') }}
 </div>
@@ -17,7 +17,7 @@
 <section class="desk-heading"><p class="overline">Student workspace</p><h1>{{ dict(views)[view] }}</h1></section>
 {% endif %}
 {% if view == 'vendors' %}
-<div class="shop-grid">{% for vendor in vendors %}<article class="pilot-card"><p class="overline">{{ vendor.category }}</p><h2>{{ vendor.name }}</h2><p>{{ vendor.location }}</p><a class="button" href="{{ url_for('campus.shop',vendor=vendor.id) }}">View catalogue →</a></article>
+<div class="shop-grid">{% for vendor in vendors %}<article class="pilot-card"><p class="overline">{{ vendor.category }}</p><h2>{{ vendor.name }}</h2><p>{{ vendor.location }}</p><a class="button" href="{{ url_for('campus.shop',vendor=vendor.id) }}">Open payment page →</a></article>
 {% else %}<p class="pilot-card">No approved vendors yet. Check back after the school approves a campus stand.</p>{% endfor %}</div>
 {% elif view == 'receipts' %}
 <section class="pilot-card"><h2>Recent checkouts</h2><p>Guest purchases are available from the receipt link you saved. Checkouts started while signed in appear here.</p>
@@ -27,7 +27,7 @@
 {% for item in payments %}<tr><td>{{ item.ref }}</td><td>{{ item.name }}</td><td>{{ item.description }}</td><td>{{ item.amount|money }}</td><td>{{ 'Reversed' if item.reversed else 'Paid' }}</td></tr>{% else %}<tr><td colspan="5">No earlier account receipts recorded.</td></tr>{% endfor %}
 </tbody></table></div></section>
 {% elif view == 'help' %}
-<section class="pilot-card"><h2>Pay by bank transfer</h2><ol class="transfer-steps"><li>Scan the vendor’s official QR code or open their approved catalogue.</li><li>Choose the item and quantity. Follow the bank-transfer instructions for the exact order total.</li><li>Return to the checkout page to check confirmation. Save the receipt link when payment clears.</li></ol></section>
+<section class="pilot-card"><h2>Pay by bank transfer</h2><ol class="transfer-steps"><li>Scan the vendor’s official QR code or open their payment page.</li><li>Enter the amount the vendor gave you, then review the stand name and total before confirming.</li><li>Return to the checkout page to check confirmation. Save the receipt link when payment clears.</li></ol></section>
 <section class="pilot-card"><h2>Report a payment problem</h2><p>Use <strong>Report a problem</strong> on the vendor’s page or your receipt. Include the order reference if you have it.</p><a class="underlink" href="{{ url_for(workspace_endpoint,view='vendors') }}">Find the vendor →</a></section>
 {% endif %}
 {% endblock %}

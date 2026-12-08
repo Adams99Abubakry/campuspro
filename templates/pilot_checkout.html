@@ -1,18 +1,43 @@
 {% extends 'pilot_base.html' %}
 {% block title %}{{ 'Receipt' if order.status == 'confirmed' else 'Checkout' }} · QuadTally{% endblock %}
 {% block content %}
+{% if order.status == 'confirmed' %}
+<article class="payment-receipt" aria-labelledby="receipt-title">
+  <header class="receipt-banner">
+    {% include '_brand.html' %}
+    <span class="receipt-badge">{{ 'Sandbox receipt' if order.mode == 'sandbox' else 'Payment receipt' }}</span>
+  </header>
+  <div class="receipt-total">
+    <span class="receipt-check" aria-hidden="true">✓</span>
+    <p class="overline">Payment confirmed</p>
+    <h1 id="receipt-title">{{ order.amount|money }}</h1>
+    <p>Paid to <strong>{{ order.vendor_name }}</strong></p>
+  </div>
+  <div class="receipt-ticket">
+    <dl class="receipt-data">
+      <div><dt>Campus stand</dt><dd>{{ order.location }}</dd></div>
+      <div><dt>Payment</dt><dd>{{ order.item_name }}{% if order.item %} × {{ order.quantity }}{% endif %}</dd></div>
+      <div><dt>Confirmed (WAT)</dt><dd>{{ order.confirmed_at[:16]|replace('T',' ') }}</dd></div>
+      <div class="receipt-reference"><dt>Reference</dt><dd class="receipt-ref">{{ order.ref }}</dd></div>
+    </dl>
+    {% if order.mode == 'sandbox' %}<p class="receipt-sandbox">Simulation only. No money was transferred.</p>{% endif %}
+    {% for adjustment in reversals %}<p>{{ adjustment.kind|title }} recorded · {{ adjustment.amount|money }} · {{ adjustment.created_at[:16]|replace('T',' ') }} WAT.</p>{% endfor %}
+  </div>
+</article>
+<div class="pilot-actions receipt-actions"><button type="button" class="receipt-print">Print or save as PDF</button><a href="{{ url_for('campus.complain',vendor=order.vendor,ref=order.ref) }}">Report a problem</a><a href="{{ url_for('campus.directory') }}">Back to campus stands</a></div>
+<script src="{{ url_for('static',filename='print-receipt.js') }}" defer></script>
+{% else %}
+
 <section class="pilot-card focused">
-<p class="overline">{{ 'Payment confirmed' if order.status == 'confirmed' else 'Guest checkout' }}</p>
+<p class="overline">Guest checkout</p>
 <h1>{{ order.vendor_name }}</h1><p>{{ order.location }}</p>
 <dl class="receipt-data">
-<div><dt>{{ order.item_name }} × {{ order.quantity }}</dt><dd>{{ order.amount|money }}</dd></div>
+<div><dt>{{ order.item_name }}{% if order.item %} × {{ order.quantity }}{% endif %}</dt><dd>{{ order.amount|money }}</dd></div>
 <div><dt>Reference</dt><dd>{{ order.ref }}</dd></div>
 <div><dt>Status</dt><dd>{{ 'Expired' if expired or transfer_expired and order.status != 'confirmed' else order.status|title }}</dd></div>
 {% if order.confirmed_at %}<div><dt>Confirmed (WAT)</dt><dd>{{ order.confirmed_at[:16]|replace('T',' ') }}</dd></div>{% endif %}
 </dl>
-{% if order.status == 'confirmed' %}
-<p>Save this page as your receipt. {% if order.mode == 'sandbox' %}This was a simulated payment.{% endif %}</p>
-{% elif expired or transfer_expired %}
+{% if expired or transfer_expired %}
 <p>Payment instructions have expired. Return to the vendor to start a new checkout. If you already transferred, check this order’s status before paying again.</p>
 {% elif transfer and order.status == 'processing' %}
 <div class="transfer-card"><p class="overline">Bank transfer</p><h2>Send exactly {{ order.amount|money }}</h2><p>Use this account for this order only.</p>
@@ -22,7 +47,7 @@
 <p id="transfer-copy-status" role="status"></p><p>Transfer before {{ transfer.expires_at[:16]|replace('T', ' ') }} WAT. QuadTally confirms receipt when the provider verifies the payment.</p></div>
 <script src="{{ url_for('static',filename='copy-transfer.js') }}" defer></script>
 {% elif order.status == 'pending' and order.mode == 'sandbox' %}
-<div class="transfer-card"><p class="overline">Sandbox bank transfer</p><h2>Transfer preview</h2><p>Example account <strong>0000000000</strong>. This is a non-payable placeholder. Do not send money.</p></div>
+<div class="transfer-card"><p class="overline">Sandbox bank transfer</p><h2>Transfer preview</h2><p>Example account <strong>0000000000</strong>. This is a non-payable placeholder. Confirm below to simulate the transfer.</p></div>
 <form method="post" class="stack"><input name="csrf" type="hidden" value="{{ session.csrf }}"><button>Confirm sandbox payment</button></form>
 {% elif order.status == 'pending' or order.checkout_url and order.status == 'processing' %}
 <form method="post" class="stack"><input name="csrf" type="hidden" value="{{ session.csrf }}">
@@ -36,6 +61,7 @@
 {% if order.status == 'processing' %}<p>Awaiting provider confirmation.</p><a class="underlink" href="{{ request.path }}">Refresh payment status</a>{% endif %}
 {% for adjustment in reversals %}<p>{{ adjustment.kind|title }} recorded · {{ adjustment.amount|money }} · {{ adjustment.created_at[:16]|replace('T',' ') }} WAT.</p>{% endfor %}
 {% if order.status == 'failed' %}<p>The provider reported that this payment failed. Return to the vendor to start a new checkout.</p>{% endif %}
-<div class="pilot-actions"><a href="{{ url_for('campus.shop',vendor=order.vendor) }}">Back to vendor</a><a href="{{ url_for('campus.complain',vendor=order.vendor,ref=order.ref) }}">Report a problem</a></div>
+<div class="pilot-actions"><a href="{{ url_for('campus.shop',vendor=order.vendor) }}">Back to stand</a><a href="{{ url_for('campus.complain',vendor=order.vendor,ref=order.ref) }}">Report a problem</a></div>
 </section>
+{% endif %}
 {% endblock %}

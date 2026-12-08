@@ -1,4 +1,14 @@
-SCHEMA = """
+GUEST_ORDER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS guest_orders (
+    ref TEXT PRIMARY KEY, vendor INTEGER NOT NULL REFERENCES vendors(id), item TEXT REFERENCES approved_items(id),
+    revision TEXT NOT NULL, item_name TEXT NOT NULL, unit_price BIGINT NOT NULL, quantity INTEGER NOT NULL,
+    amount BIGINT NOT NULL, currency TEXT NOT NULL, mode TEXT NOT NULL, status TEXT NOT NULL,
+    created_at TEXT NOT NULL, expires_at TEXT NOT NULL, checkout_url TEXT,
+    provider_id TEXT UNIQUE, method TEXT, confirmed_at TEXT
+)
+"""
+
+SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS pilot_vendors (
     vendor INTEGER PRIMARY KEY REFERENCES vendors(id), location TEXT NOT NULL,
     contact TEXT NOT NULL, representative TEXT NOT NULL, hours TEXT NOT NULL,
@@ -17,13 +27,7 @@ CREATE TABLE IF NOT EXISTS approved_items (
     description TEXT NOT NULL, price BIGINT NOT NULL, revision TEXT NOT NULL REFERENCES price_requests(id),
     effective_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS guest_orders (
-    ref TEXT PRIMARY KEY, vendor INTEGER NOT NULL REFERENCES vendors(id), item TEXT NOT NULL REFERENCES approved_items(id),
-    revision TEXT NOT NULL, item_name TEXT NOT NULL, unit_price BIGINT NOT NULL, quantity INTEGER NOT NULL,
-    amount BIGINT NOT NULL, currency TEXT NOT NULL, mode TEXT NOT NULL, status TEXT NOT NULL,
-    created_at TEXT NOT NULL, expires_at TEXT NOT NULL, checkout_url TEXT,
-    provider_id TEXT UNIQUE, method TEXT, confirmed_at TEXT
-);
+{GUEST_ORDER_SCHEMA};
 CREATE TABLE IF NOT EXISTS order_transfer_accounts (
     ref TEXT PRIMARY KEY REFERENCES guest_orders(ref), account_number TEXT NOT NULL,
     bank_name TEXT NOT NULL, account_name TEXT NOT NULL, provider_reference TEXT NOT NULL,
@@ -49,6 +53,15 @@ CREATE TABLE IF NOT EXISTS payout_requests (
     reviewer INTEGER REFERENCES accounts(id), second_reviewer INTEGER REFERENCES accounts(id),
     reviewed_at TEXT, reason TEXT NOT NULL DEFAULT '', provider_id TEXT UNIQUE, provider_fee BIGINT,
     completed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS withdrawal_commission_policy (
+    id INTEGER PRIMARY KEY CHECK(id=1), rate INTEGER NOT NULL CHECK(rate BETWEEN 0 AND 10000)
+);
+INSERT INTO withdrawal_commission_policy VALUES (1,1500) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS payout_deductions (
+    payout TEXT PRIMARY KEY REFERENCES payout_requests(id),
+    gross BIGINT NOT NULL, counter_gross BIGINT NOT NULL, school_share BIGINT NOT NULL,
+    rate INTEGER NOT NULL CHECK(rate BETWEEN 0 AND 10000)
 );
 CREATE TABLE IF NOT EXISTS compliance_cases (
     id TEXT PRIMARY KEY, vendor INTEGER NOT NULL REFERENCES vendors(id), ref TEXT REFERENCES guest_orders(ref),

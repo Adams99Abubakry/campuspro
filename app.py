@@ -20,7 +20,7 @@ from flask import Flask, Response, abort, flash, g, redirect, render_template, r
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from campus import campus, audit as campus_audit, pilot_mode
-from campus_schema import SCHEMA as CAMPUS_SCHEMA
+from campus_schema import GUEST_ORDER_SCHEMA, SCHEMA as CAMPUS_SCHEMA
 from blob_database import BlobDatabase, BlobUnavailable, SnapshotConflict
 
 from reportlab.lib.pagesizes import landscape, A4
@@ -143,6 +143,30 @@ class PostgresConnection:
         self.connection.close()
 
 
+def upgrade_sqlite_orders(connection):
+    """Allow counter payments while preserving historical orders and their references."""
+    if not any(row['name'] == 'item' and row['notnull']
+               for row in connection.execute('PRAGMA table_info(guest_orders)')):
+        return
+    connection.execute('PRAGMA foreign_keys=OFF')
+    try:
+        with connection:
+            connection.execute('BEGIN IMMEDIATE')
+            # Another worker may have upgraded the shared SQLite file while we waited.
+            if not any(row['name'] == 'item' and row['notnull']
+                       for row in connection.execute('PRAGMA table_info(guest_orders)')):
+                return
+            connection.execute(GUEST_ORDER_SCHEMA.replace('guest_orders (', 'guest_orders_upgrade (', 1))
+            connection.execute('INSERT INTO guest_orders_upgrade SELECT * FROM guest_orders')
+            connection.execute('DROP TABLE guest_orders')
+            connection.execute('ALTER TABLE guest_orders_upgrade RENAME TO guest_orders')
+            if connection.execute('PRAGMA foreign_key_check').fetchone():
+                raise sqlite3.IntegrityError('Order migration did not preserve foreign keys.')
+    finally:
+        connection.execute('PRAGMA foreign_keys=ON')
+
+
+
 def db():
     if 'db' not in g:
         if app.config['DATABASE_URL']:
@@ -156,6 +180,7 @@ def db():
             if g.blob_etag is None:
                 g.db.executescript(SCHEMA)
             g.db.executescript(CAMPUS_SCHEMA)
+            upgrade_sqlite_orders(g.db)
             marker = g.db.execute("SELECT value FROM demo_config WHERE key='password_version'").fetchone()
             if not marker or marker['value'] != DEMO_PASSWORD_VERSION:
                 seed_demo_accounts()
@@ -617,6 +642,7 @@ def initialize_database():
     with app.app_context():
         if not app.config['DATABASE_URL']:
             db().executescript(SCHEMA + CAMPUS_SCHEMA)
+            upgrade_sqlite_orders(db())
         else:
             schema = SCHEMA + CAMPUS_SCHEMA
             for table, start in [('accounts', 1), ('rates', 2), ('settlements', 1)]:
@@ -628,6 +654,8 @@ def initialize_database():
                 for statement in schema.split(';'):
                     if statement.strip():
                         connection.execute(statement)
+                if connection.execute("SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='guest_orders' AND column_name='item' AND is_nullable='NO'").fetchone():
+                    connection.execute('ALTER TABLE guest_orders ALTER COLUMN item DROP NOT NULL')
         if os.getenv('CAMPUSPRO_DEMO') == '1':
             seed_demo_accounts()
 
