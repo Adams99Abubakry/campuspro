@@ -16,8 +16,10 @@
   <div class="receipt-ticket">
     <dl class="receipt-data">
       {% if order.location %}<div><dt>Campus stand</dt><dd>{{ order.location }}</dd></div>{% endif %}
+      {% if sandbox_transfer %}<div><dt>Paid by</dt><dd>{{ sandbox_transfer.payer_name }}</dd></div>{% endif %}
       <div><dt>Payment</dt><dd>{{ order.item_name }}{% if order.item %} × {{ order.quantity }}{% endif %}</dd></div>
-      <div><dt>Confirmed (WAT)</dt><dd>{{ order.confirmed_at[:16]|replace('T',' ') }}</dd></div>
+      <div><dt>Date</dt><dd><time datetime="{{ order.confirmed_at }}">{{ order.confirmed_at[:10] }}</time></dd></div>
+      <div><dt>Time (WAT)</dt><dd>{{ order.confirmed_at[11:19] }}</dd></div>
       <div class="receipt-reference"><dt>Reference</dt><dd class="receipt-ref">{{ order.ref }}</dd></div>
     </dl>
     {% if order.mode == 'sandbox' %}<p class="receipt-sandbox">Simulation only. No money was transferred.</p>{% endif %}
@@ -47,8 +49,20 @@
 <p id="transfer-copy-status" role="status"></p><p>Transfer before {{ transfer.expires_at[:16]|replace('T', ' ') }} WAT. QuadTally confirms receipt when the provider verifies the payment.</p></div>
 <script src="{{ url_for('static',filename='copy-transfer.js') }}" defer></script>
 {% elif order.status == 'pending' and order.mode == 'sandbox' %}
-<div class="transfer-card"><p class="overline">Sandbox bank transfer</p><h2>Transfer preview</h2><p>Example account <strong>0000000000</strong>. This is a non-payable placeholder. Confirm below to simulate the transfer.</p></div>
-<form method="post" class="stack"><input name="csrf" type="hidden" value="{{ session.csrf }}"><button>Confirm sandbox payment</button></form>
+<div class="transfer-card">
+  <p class="overline">Simulated bank transfer</p><h2>Transfer {{ order.amount|money }}</h2>
+  <dl>
+    <div><dt>Bank</dt><dd>{{ sandbox_bank }}</dd></div>
+    <div><dt>Account name</dt><dd>{{ sandbox_account_name }}</dd></div>
+    <div><dt>Account number</dt><dd><strong>{{ sandbox_account }}</strong></dd></div>
+  </dl>
+  <p>These are simulated account details. Do not send real money.</p>
+</div>
+<form method="post" class="stack">
+  <input name="csrf" type="hidden" value="{{ session.csrf }}">
+  <label>Your name<input name="payer_name" autocomplete="name" maxlength="100" required></label>
+  <button>I have made the payment</button>
+</form>
 {% elif order.status == 'pending' or order.checkout_url and order.status == 'processing' %}
 <form method="post" class="stack"><input name="csrf" type="hidden" value="{{ session.csrf }}">
 {% if not order.checkout_url %}

@@ -28,7 +28,7 @@ from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
 
 app = Flask(__name__, instance_relative_config=True)
 app.register_blueprint(campus)
-app.config.update(PERMANENT_SESSION_LIFETIME=timedelta(hours=8), MAX_CONTENT_LENGTH=262144)
+app.config.update(PERMANENT_SESSION_LIFETIME=timedelta(days=365), MAX_CONTENT_LENGTH=262144)
 app.config.update(DATABASE=os.getenv("CAMPUSPRO_DB", str(Path(app.instance_path) / "campuspro.sqlite")),
                   BLOB_TOKEN=os.getenv("BLOB_READ_WRITE_TOKEN") if os.getenv("CAMPUSPRO_DEMO") == "1" else None,
                   DATABASE_URL=os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL"),

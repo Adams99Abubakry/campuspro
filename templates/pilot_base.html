@@ -15,7 +15,10 @@
   {% include '_brand.html' %}
   <nav aria-label="Main navigation">{% block navigation %}<a href="{{ url_for('campus.directory') }}">Find a vendor</a><a href="{{ url_for('campus.apply') }}">Create vendor account</a>{% endblock %}</nav>
   {% if g.account %}
-    <form action="{{ url_for('logout') }}" method="post"><input name="csrf" type="hidden" value="{{ session.csrf }}"><button class="ghost">Sign out</button></form>
+    <div class="pilot-account-actions">
+      <a class="button" href="{{ url_for('dashboard') }}">Dashboard</a>
+      <form action="{{ url_for('logout') }}" method="post"><input name="csrf" type="hidden" value="{{ session.csrf }}"><button class="ghost">Sign out</button></form>
+    </div>
   {% else %}<a class="button ghost" href="{{ url_for('login') }}">Staff &amp; vendors</a>{% endif %}
 </div></header>
 <main id="main-content" class="frame">

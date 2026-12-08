@@ -11,7 +11,7 @@
 <div class="desk-metrics">
 {{ metric('Verified collections', totals.gross|money, 'Confirmed payments') }}
 {{ metric('Approved vendors', vendors|selectattr('status','equalto','approved')|list|length, 'Visible to students') }}
-{{ metric('School withdrawal rate', commission_rate|percent, 'Deducted when vendors withdraw counter earnings') }}
+{{ metric('Payments to reconcile', totals.unreconciled, 'Verified payments with provider amounts pending') }}
 </div>
 <div class="desk-shortcuts">
 {{ shortcut(workspace_endpoint,'vendors','Review vendor applications','Check business, stand and beneficiary details') }}
@@ -56,15 +56,17 @@
 <div class="desk-section-heading"><div><h2>Vendor accumulation</h2><p>{{ weekly.start.strftime('%d %b %Y') }} to {{ weekly.end.strftime('%d %b %Y') }} · West Africa Time</p></div>
 <div class="pilot-actions"><a href="{{ url_for(workspace_endpoint,view='weekly',week=weekly.previous.isoformat()) }}">Previous week</a><a href="{{ url_for(workspace_endpoint,view='weekly',week=weekly.next.isoformat()) }}">Next week</a><a class="button" href="{{ url_for('campus.weekly_export',week=weekly.start.isoformat()) }}">Download weekly CSV</a></div></div>
 <form class="field-grid" method="get"><input type="hidden" name="view" value="weekly"><label>Choose a date in the week<input type="date" name="week" value="{{ weekly.start.isoformat() }}" required></label><div><button>Show week</button></div></form>
-<div class="scroll"><table><thead><tr><th>Vendor or stand</th><th>Status</th><th>Payments</th><th>Weekly gross</th><th>Refunds</th><th>School deductions paid</th><th>Available wallet now</th></tr></thead><tbody>
-{% for vendor,gross,count,refunded,retained,balance in weekly.rows %}<tr><td>{{ vendor.name }}</td><td>{{ vendor.status|title }}</td><td>{{ count }}</td><td>{{ gross|money }}</td><td>{{ refunded|money }}</td><td>{{ retained|money }}</td><td>{{ balance|money }}</td></tr>
-{% else %}<tr><td colspan="7">No stands registered yet.</td></tr>{% endfor %}</tbody></table></div>
+<div class="scroll"><table><thead><tr><th>Vendor or stand</th><th>Status</th><th>Payments</th><th>Weekly gross</th><th>Refunds</th><th>School deductions paid</th><th>Available wallet now</th><th>Withdrawal rate</th></tr></thead><tbody>
+{% for vendor,gross,count,refunded,retained,balance,rate in weekly.rows %}<tr><td>{{ vendor.name }}</td><td>{{ vendor.status|title }}</td><td>{{ count }}</td><td>{{ gross|money }}</td><td>{{ refunded|money }}</td><td>{{ retained|money }}</td><td>{{ balance|money }}</td><td>{{ rate|percent if rate is not none else 'Unset (0%)' }}</td></tr>
+{% else %}<tr><td colspan="8">No stands registered yet.</td></tr>{% endfor %}</tbody></table></div>
 </section>
-<section class="pilot-card"><h2>School withdrawal commission</h2><p>Current rate <strong>{{ commission_rate|percent }}</strong>. The rate is recorded when a new withdrawal is requested. Existing requests keep their recorded rate.</p>
-{% if member.role == 'super' %}
-<form method="post" class="field-grid"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="commission">
-<label>Commission percentage<input name="rate" type="number" min="0" max="100" step="0.01" value="{{ commission_rate / 100 }}" required></label>
-<label>Reason for change<input name="reason" maxlength="500" required></label><div><button>Save percentage</button></div></form>
+<section class="pilot-card"><h2>Set a vendor’s weekly commission</h2>
+<p>Use the selected week’s takings to decide each vendor’s rate. An unset rate means no deduction. Withdrawals keep the rate recorded when requested.</p>
+{% if member.role == 'super' and vendors|selectattr('status','equalto','approved')|list %}
+<form method="post" class="field-grid"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="commission"><input name="week" type="hidden" value="{{ weekly.start.isoformat() }}">
+<label>Vendor<select name="id" required><option value="">Choose a vendor</option>{% for vendor in vendors if vendor.status == 'approved' %}<option value="{{ vendor.id }}">{{ vendor.name }}</option>{% endfor %}</select></label>
+<label>Commission percentage<input name="rate" type="number" min="0" max="100" step="0.01" required></label>
+<label>Reason for change<input name="reason" maxlength="500" required></label><div><button>Save vendor rate</button></div></form>
 {% endif %}</section>
 {% elif view == 'payouts' %}
 <section class="pilot-card" id="payout-queue"><h2>Friday withdrawal requests</h2>

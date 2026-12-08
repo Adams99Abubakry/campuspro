@@ -39,11 +39,17 @@ CREATE TABLE IF NOT EXISTS order_transfer_accounts (
 CREATE TABLE IF NOT EXISTS student_checkout_links (
     ref TEXT PRIMARY KEY REFERENCES guest_orders(ref), account INTEGER NOT NULL REFERENCES accounts(id)
 );
+CREATE TABLE IF NOT EXISTS sandbox_transfers (
+    ref TEXT PRIMARY KEY REFERENCES guest_orders(ref), payer_name TEXT NOT NULL,
+    account_number TEXT NOT NULL, amount BIGINT NOT NULL, currency TEXT NOT NULL,
+    received_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS payment_allocations (
     ref TEXT PRIMARY KEY REFERENCES guest_orders(ref), vendor INTEGER NOT NULL REFERENCES vendors(id),
     gross BIGINT NOT NULL, vendor_share BIGINT NOT NULL, school_share BIGINT NOT NULL,
     fees BIGINT, provider_net BIGINT, earned_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS vendor_payment_feed ON payment_allocations(vendor, earned_at, ref);
 CREATE TABLE IF NOT EXISTS payment_adjustments (
     id TEXT PRIMARY KEY, ref TEXT NOT NULL REFERENCES guest_orders(ref), kind TEXT NOT NULL,
     amount BIGINT NOT NULL, vendor_share BIGINT NOT NULL, school_share BIGINT NOT NULL,
@@ -57,10 +63,10 @@ CREATE TABLE IF NOT EXISTS payout_requests (
     reviewed_at TEXT, reason TEXT NOT NULL DEFAULT '', provider_id TEXT UNIQUE, provider_fee BIGINT,
     completed_at TEXT
 );
-CREATE TABLE IF NOT EXISTS withdrawal_commission_policy (
-    id INTEGER PRIMARY KEY CHECK(id=1), rate INTEGER NOT NULL CHECK(rate BETWEEN 0 AND 10000)
+CREATE TABLE IF NOT EXISTS vendor_weekly_rates (
+    vendor INTEGER NOT NULL REFERENCES vendors(id), week_start TEXT NOT NULL,
+    rate INTEGER NOT NULL CHECK(rate BETWEEN 0 AND 10000), PRIMARY KEY(vendor,week_start)
 );
-INSERT INTO withdrawal_commission_policy VALUES (1,1500) ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS payout_deductions (
     payout TEXT PRIMARY KEY REFERENCES payout_requests(id),
     gross BIGINT NOT NULL, counter_gross BIGINT NOT NULL, school_share BIGINT NOT NULL,

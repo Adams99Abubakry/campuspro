@@ -18,7 +18,7 @@
 {% endif %}
 <div class="desk-metrics">
 {{ metric('Eligible balance', eligible|money, 'Available for Friday withdrawal') }}
-{{ metric('Current school rate', rate|percent, 'Applied to new counter earnings at withdrawal') }}
+{{ metric('Your rate this week', rate|percent, 'Applied to counter earnings when you request a withdrawal') }}
 {{ metric('Open reports', cases|rejectattr('status','equalto','closed')|list|length, 'Compliance cases awaiting closure') }}
 </div>
 <div class="desk-shortcuts">
@@ -27,7 +27,7 @@
 {{ shortcut(workspace_endpoint,'payouts','Review withdrawals','See the balance and payout status') }}
 </div>
 <section class="pilot-card"><div class="desk-section-heading"><h2>Recent confirmed sales</h2><a href="{{ url_for(workspace_endpoint,view='sales') }}">View all sales →</a></div>
-{% for sale in sales[:3] %}<p class="desk-row"><span>{{ 'Counter payment' if sale.item_name == 'Counter payment' else sale.item_name ~ ' × ' ~ sale.quantity }}</span><strong>{{ sale.gross|money }}</strong></p>{% else %}<p>No confirmed sales yet.</p>{% endfor %}</section>
+{% for sale in sales[:3] %}<p class="desk-row"><span>{{ sale.payer_name or ('Counter payment' if sale.item_name == 'Counter payment' else sale.item_name ~ ' × ' ~ sale.quantity) }}</span><strong>{{ sale.gross|money }}</strong></p>{% else %}<p>No confirmed sales yet.</p>{% endfor %}</section>
 {% else %}
 <section class="desk-heading"><p class="overline">{{ profile.name }}</p><h1>{{ dict(views)[view] }}</h1><p>{{ 'Not requested' if profile.status == 'draft' else 'Awaiting school approval' if profile.status == 'pending' else (profile.status or 'inactive')|title }}{% if profile.location %} · {{ profile.location }}{% endif %}</p></section>
 {% endif %}
@@ -41,14 +41,14 @@
 {% else %}<p class="pilot-card">The QR code becomes available after school approval.</p>{% endif %}
 
 {% elif view == 'sales' %}
-<section class="pilot-card" id="sales"><div class="pilot-actions"><h2>Confirmed sales</h2><output id="sales-update" aria-live="polite" data-endpoint="{{ url_for('campus.vendor_status') }}" data-reference="{{ sales[0].ref if sales else '' }}"></output><a href="{{ url_for('campus.vendor_portal',view='sales') }}">Refresh</a></div>
-<div class="scroll"><table><thead><tr><th>Item</th><th>Gross</th><th>Vendor share</th><th>Confirmed (WAT)</th><th>Reference</th></tr></thead><tbody>
-{% for sale in sales %}<tr><td>{{ 'Counter payment' if sale.item_name == 'Counter payment' else sale.item_name ~ ' × ' ~ sale.quantity }}</td><td>{{ sale.gross|money }}</td><td>{{ sale.vendor_share|money }}</td><td>{{ sale.earned_at[:16]|replace('T',' ') }}</td><td>{{ sale.ref }}</td></tr>
-{% else %}<tr><td colspan="5">No confirmed payments yet.</td></tr>{% endfor %}
+<section class="pilot-card" id="sales"><div class="pilot-actions"><h2>Confirmed sales</h2><a href="{{ url_for('campus.vendor_portal',view='sales') }}">Refresh</a></div>
+<div class="scroll"><table><thead><tr><th>Payment</th><th>Paid by</th><th>Gross</th><th>Vendor share</th><th>Confirmed (WAT)</th><th>Reference</th></tr></thead><tbody>
+{% for sale in sales %}<tr><td>{{ 'Counter payment' if sale.item_name == 'Counter payment' else sale.item_name ~ ' × ' ~ sale.quantity }}</td><td>{{ sale.payer_name or '—' }}</td><td>{{ sale.gross|money }}</td><td>{{ sale.vendor_share|money }}</td><td>{{ sale.earned_at[:16]|replace('T',' ') }}</td><td>{{ sale.ref }}</td></tr>
+{% else %}<tr><td colspan="6">No confirmed payments yet.</td></tr>{% endfor %}
 </tbody></table></div></section>
 
 {% elif view == 'payouts' %}
-<section class="pilot-card" id="payouts"><h2>Friday withdrawals</h2><p>Available wallet balance <strong>{{ eligible|money }}</strong> · Current school commission {{ rate|percent }} on counter earnings at withdrawal{% if last4 %} · Registered account ending {{ last4 }}{% endif %}</p>
+<section class="pilot-card" id="payouts"><h2>Friday withdrawals</h2><p>Available wallet balance <strong>{{ eligible|money }}</strong> · Your school commission this week {{ rate|percent }} on counter earnings at withdrawal{% if last4 %} · Registered account ending {{ last4 }}{% endif %}</p>
 {% if friday and profile.status == 'approved' and profile.bank_verified and eligible %}
 <form method="post" class="field-grid"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="withdraw">
 <label>Gross amount to withdraw (₦)<input type="number" name="amount" min="0.01" step="0.01" required></label><label>Last four digits of beneficiary account<input name="bank_confirm" inputmode="numeric" pattern="[0-9]{4}" required></label><div><button>Request withdrawal</button></div></form>
@@ -86,7 +86,11 @@
 {% if action.status == 'active' %}<form method="post" class="stack"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="appeal"><input name="id" type="hidden" value="{{ action.id }}"><label>Reason for appeal<textarea name="response" maxlength="1200" required></textarea></label><button>Submit appeal</button></form>{% endif %}</details>{% endfor %}
 </section>
 {% endif %}
-{% if view == 'sales' %}<script src="{{ url_for('static',filename='sales-status.js') }}" defer></script>{% endif %}
+{% if profile.status == 'approved' %}
+  <div id="payment-alerts" class="payment-alerts" aria-label="Payment alerts" role="region" aria-live="polite"
+       data-endpoint="{{ url_for('campus.vendor_status') }}" data-account="{{ g.account.id }}" data-since="{{ payment_alerts_since }}"></div>
+  <script src="{{ url_for('static',filename='sales-status.js', v=2) }}" defer></script>
+{% endif %}
 {% if view in ['overview','qr'] and profile.status in ['draft','rejected'] %}
 <dialog class="selling-dialog" id="selling-request" aria-labelledby="selling-title" data-auto-open="{{ 'yes' if open_selling_request else 'no' }}">
   <p class="overline">Vendor approval</p>

@@ -240,3 +240,25 @@
 .selling-dialog::backdrop { background: #0d3029a8; }
 .selling-dialog h2 { font-size: clamp(1.5rem, 4vw, 2.05rem); }
 .selling-dialog textarea { min-height: 70px; }
+
+.pilot-account-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+.payment-alerts {
+  position: fixed; right: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom)); z-index: 15;
+  width: min(350px, calc(100% - 24px));
+}
+.payment-toast {
+  background: #0d3029; color: #f9fff8; border: 1px solid #285b4b; border-radius: 14px;
+  box-shadow: 0 8px 28px #143b3448; padding: 12px 14px; display: flex;
+  align-items: start; justify-content: space-between; gap: 10px;
+  overflow-wrap: anywhere; transition: opacity 180ms ease;
+}
+.payment-toast p { color: #def696; margin: 4px 0 0; font-weight: 720; }
+.payment-toast .ghost { color: #f9fff8; border-color: #63887a; min-width: 42px; flex: none; }
+.payment-toast.is-fading { opacity: 0; pointer-events: none; }
+@media (max-width: 410px) {
+  .pilot-header .pilot-account-actions .button, .pilot-header .pilot-account-actions button { padding-inline: 8px; font-size: .77rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .payment-toast { transition: none; }
+}
