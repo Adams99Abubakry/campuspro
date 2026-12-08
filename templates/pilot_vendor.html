@@ -22,6 +22,7 @@
 {% if profile.status == 'approved' %}
 <section class="pilot-card vendor-pay"><div><h2>Official payment QR</h2><p>Show this code at your stand. Tell the student the price at the stand. They scan this code, enter the amount, and confirm the simulated payment. The full amount appears in your wallet.</p><div class="pilot-actions"><a class="button" href="{{ url_for('campus.shop',vendor=profile.vendor) }}">Open payment page</a><a href="{{ url_for('vendor_payment_qr') }}" download="quadtally-payment-qr.png">Download QR</a></div></div>
 <img src="{{ url_for('vendor_payment_qr') }}" width="188" height="188" alt="Payment QR for {{ profile.name }}"></section>
+{% elif profile.status == 'archived' or not profile.status %}<div class="pilot-card"><p>This account has no active stand.</p><a class="button" href="{{ url_for('campus.apply') }}">Create vendor account</a></div>
 {% else %}<p class="pilot-card">The QR code becomes available after school approval.</p>{% endif %}
 
 {% elif view == 'sales' %}

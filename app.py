@@ -397,8 +397,7 @@ def record_login(key, stamp, account=None):
             campus_audit('sign_in_failed', key[:16])
 
 
-def finish_login(account, key, stamp):
-    record_login(key, stamp, account)
+def start_account_session(account):
     session.clear()
     session.permanent = True
     session['account'] = account['id']
@@ -406,6 +405,11 @@ def finish_login(account, key, stamp):
         session['demo_session_version'] = DEMO_SESSION_VERSION
     destination = {'student': 'dashboard', 'vendor': 'campus.vendor_portal', 'admin': 'campus.school'}
     return redirect(url_for(destination[account['role']]))
+
+
+def finish_login(account, key, stamp):
+    record_login(key, stamp, account)
+    return start_account_session(account)
 
 
 @app.route('/login', methods=['GET', 'POST'])
@@ -522,11 +526,6 @@ def seed_demo_accounts():
         if rotate:
             connection.execute("""INSERT INTO demo_config VALUES ('password_version',?)
                                 ON CONFLICT (key) DO UPDATE SET value=excluded.value""", (DEMO_PASSWORD_VERSION,))
-        for vendor, location in ((1, 'Student Centre · Counter 1'), (2, 'Library · Ground Floor'), (3, 'Student Centre · Kiosk 3')):
-            connection.execute("""INSERT INTO pilot_vendors
-                (vendor,location,contact,representative,hours,bank_code,bank_account,accepted_at,status)
-                VALUES (?,?,'Pilot profile','Pilot vendor','','000','sandbox:0000000000',?,'pending')
-                ON CONFLICT DO NOTHING""", (vendor, location, now().isoformat()))
 
 
 def eligible_to_generate(period, at):

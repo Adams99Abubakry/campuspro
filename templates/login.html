@@ -17,7 +17,7 @@
     </div>
     <button>Sign in <span aria-hidden="true">→</span></button>
   </form>
-  <a class="underlink" href="{{ url_for('campus.directory') }}">Find a campus vendor</a>
+  <div class="pilot-actions"><a class="underlink" href="{{ url_for('campus.apply') }}">Create vendor account</a><a href="{{ url_for('campus.directory') }}">Find a campus vendor</a></div>
 </section>
 <script src="{{ url_for('static',filename='password-toggle.js') }}" defer></script>
 {% endblock %}

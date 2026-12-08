@@ -15,6 +15,9 @@ CREATE TABLE IF NOT EXISTS pilot_vendors (
     bank_code TEXT NOT NULL, bank_account TEXT NOT NULL, bank_verified INTEGER NOT NULL DEFAULT 0,
     accepted_at TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL DEFAULT ''
 );
+UPDATE pilot_vendors SET status='archived'
+WHERE vendor IN (1,2,3) AND contact='Pilot profile'
+  AND representative='Pilot vendor' AND status<>'archived';
 CREATE TABLE IF NOT EXISTS price_requests (
     id TEXT PRIMARY KEY, vendor INTEGER NOT NULL REFERENCES vendors(id),
     item TEXT, name TEXT NOT NULL, description TEXT NOT NULL, price BIGINT NOT NULL,

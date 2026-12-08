@@ -1,15 +1,17 @@
 {% extends 'pilot_base.html' %}
-{% block title %}Vendor registration · QuadTally{% endblock %}
+{% block title %}Create vendor account · QuadTally{% endblock %}
 {% block content %}
-<section class="pilot-heading"><p class="overline">Vendor onboarding</p><h1>Register your campus business</h1><p>The school reviews your application and beneficiary before your stand can receive payments.</p></section>
+<section class="pilot-heading"><p class="overline">Vendor onboarding</p><h1>Create your vendor account</h1><p>You’ll be signed in as soon as your account is created. The school approves your stand before it can accept payments.</p></section>
 <form class="pilot-card field-grid" method="post"><input name="csrf" type="hidden" value="{{ session.csrf }}">
 <label>Business name<input name="name" maxlength="100" required></label><label>Category<input name="category" maxlength="60" required></label>
 <label>Campus location or stand<input name="location" maxlength="150" required></label><label>Operating hours<input name="hours" maxlength="80"></label>
 <label>Authorised representative<input name="representative" maxlength="100" required></label><label>Business contact<input name="contact" maxlength="120" required></label>
-<label>Account email<input type="email" name="email" maxlength="254" autocomplete="username" required></label><label>Password<input type="password" name="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+<label>Account email<input type="email" name="email" maxlength="254" autocomplete="username" required></label><div class="password-field"><label for="vendor-password">Password (at least 12 characters)</label><div class="password-entry"><input id="vendor-password" type="password" name="password" minlength="12" maxlength="128" autocomplete="new-password" required><button class="password-toggle" type="button" aria-controls="vendor-password" aria-label="Show password" hidden><span class="password-eye" aria-hidden="true"></span></button></div></div>
 <label>Bank code<input name="bank_code" inputmode="numeric" pattern="[0-9]{1,6}" {% if sandbox %}value="000" readonly{% endif %} required></label>
 <label>Account number<input name="bank_account" inputmode="numeric" pattern="[0-9]{10}" {% if sandbox %}value="0000000000" readonly{% endif %} required></label>
 <label class="full consent"><input type="checkbox" name="agreement" value="yes" required> I agree to use official checkout and communicate the full price at the stand, follow the Friday settlement schedule, and participate in the school’s complaint and review process. Any subscription requires a separate approved agreement.</label>
-<div class="full"><button>Submit application</button></div>
+<div class="full"><button>Create account and sign in</button></div>
 </form>
+<p>Already registered? <a class="underlink" href="{{ url_for('login') }}">Sign in</a></p>
+<script src="{{ url_for('static',filename='password-toggle.js') }}" defer></script>
 {% endblock %}
