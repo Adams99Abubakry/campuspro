@@ -1,8 +1,21 @@
 {% extends 'workspace_base.html' %}
 {% block title %}Vendor workspace · QuadTally{% endblock %}
+{% macro selling_form() %}
+<form method="post" class="stack" action="{{ url_for('campus.vendor_portal') }}">
+  <input name="csrf" type="hidden" value="{{ session.csrf }}">
+  <input name="operation" type="hidden" value="request_selling">
+  <label>Note to the school (optional)<textarea name="note" maxlength="250" rows="2"></textarea></label>
+  <button type="submit">Send selling request</button>
+</form>
+{% endmacro %}
 {% block workspace_content %}
 {% if view == 'overview' %}
-<section class="desk-hero"><p class="overline">Vendor overview</p><h1>{{ profile.name }}</h1><p>{{ (profile.status or 'pending')|title }}{% if profile.location %} · {{ profile.location }}{% endif %}</p><p>{{ profile.reason or 'Share your stand QR, track confirmed payments and request withdrawals on Fridays.' }}</p></section>
+<section class="desk-hero"><p class="overline">Vendor overview</p><h1>{{ profile.name }}</h1><p>{{ 'Not requested' if profile.status == 'draft' else 'Awaiting school approval' if profile.status == 'pending' else (profile.status or 'inactive')|title }}{% if profile.location %} · {{ profile.location }}{% endif %}</p><p>{% if profile.status == 'draft' %}Ask the school to approve your stand before you accept payments.
+{% elif profile.status == 'pending' %}Your selling request is with the school. Your QR becomes available after approval.
+{% else %}{{ profile.reason or 'Share your stand QR, track confirmed payments and request withdrawals on Fridays.' }}{% endif %}</p></section>
+{% if profile.status in ['draft','rejected'] %}
+<section class="pilot-card selling-invitation"><div><h2>Start selling on campus</h2><p>Send a short request to the school to activate your payment QR.</p></div><button type="button" class="selling-open" hidden>Start selling</button><noscript>{{ selling_form() }}</noscript></section>
+{% endif %}
 <div class="desk-metrics">
 {{ metric('Eligible balance', eligible|money, 'Available for Friday withdrawal') }}
 {{ metric('Current school rate', rate|percent, 'Applied to new counter earnings at withdrawal') }}
@@ -16,13 +29,15 @@
 <section class="pilot-card"><div class="desk-section-heading"><h2>Recent confirmed sales</h2><a href="{{ url_for(workspace_endpoint,view='sales') }}">View all sales →</a></div>
 {% for sale in sales[:3] %}<p class="desk-row"><span>{{ 'Counter payment' if sale.item_name == 'Counter payment' else sale.item_name ~ ' × ' ~ sale.quantity }}</span><strong>{{ sale.gross|money }}</strong></p>{% else %}<p>No confirmed sales yet.</p>{% endfor %}</section>
 {% else %}
-<section class="desk-heading"><p class="overline">{{ profile.name }}</p><h1>{{ dict(views)[view] }}</h1><p>{{ (profile.status or 'pending')|title }}{% if profile.location %} · {{ profile.location }}{% endif %}</p></section>
+<section class="desk-heading"><p class="overline">{{ profile.name }}</p><h1>{{ dict(views)[view] }}</h1><p>{{ 'Not requested' if profile.status == 'draft' else 'Awaiting school approval' if profile.status == 'pending' else (profile.status or 'inactive')|title }}{% if profile.location %} · {{ profile.location }}{% endif %}</p></section>
 {% endif %}
 {% if view == 'qr' %}
 {% if profile.status == 'approved' %}
 <section class="pilot-card vendor-pay"><div><h2>Official payment QR</h2><p>Show this code at your stand. Tell the student the price at the stand. They scan this code, enter the amount, and confirm the simulated payment. The full amount appears in your wallet.</p><div class="pilot-actions"><a class="button" href="{{ url_for('campus.shop',vendor=profile.vendor) }}">Open payment page</a><a href="{{ url_for('vendor_payment_qr') }}" download="quadtally-payment-qr.png">Download QR</a></div></div>
 <img src="{{ url_for('vendor_payment_qr') }}" width="188" height="188" alt="Payment QR for {{ profile.name }}"></section>
 {% elif profile.status == 'archived' or not profile.status %}<div class="pilot-card"><p>This account has no active stand.</p><a class="button" href="{{ url_for('campus.apply') }}">Create vendor account</a></div>
+{% elif profile.status in ['draft','rejected'] %}
+<section class="pilot-card selling-invitation"><div><h2>Request your payment QR</h2><p>Send your selling request first. Your QR unlocks once the school approves it.</p></div><button type="button" class="selling-open" hidden>Start selling</button><noscript>{{ selling_form() }}</noscript></section>
 {% else %}<p class="pilot-card">The QR code becomes available after school approval.</p>{% endif %}
 
 {% elif view == 'sales' %}
@@ -72,4 +87,14 @@
 </section>
 {% endif %}
 {% if view == 'sales' %}<script src="{{ url_for('static',filename='sales-status.js') }}" defer></script>{% endif %}
+{% if view in ['overview','qr'] and profile.status in ['draft','rejected'] %}
+<dialog class="selling-dialog" id="selling-request" aria-labelledby="selling-title" data-auto-open="{{ 'yes' if open_selling_request else 'no' }}">
+  <p class="overline">Vendor approval</p>
+  <h2 id="selling-title">Start selling on campus</h2>
+  <p>Ask the school to activate your payment QR so students can pay you at your stand.</p>
+  {{ selling_form() }}
+  <form method="dialog"><button type="submit" class="ghost">Not now</button></form>
+</dialog>
+<script src="{{ url_for('static',filename='selling-request.js') }}" defer></script>
+{% endif %}
 {% endblock %}

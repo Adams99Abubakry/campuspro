@@ -227,3 +227,16 @@
 }
 .receipt-ticket .receipt-reference { display: grid; gap: 5px; }
 .receipt-reference .receipt-ref { text-align: left; }
+
+.selling-invitation {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
+}
+.selling-open[hidden] { display: none; }
+.selling-dialog {
+  width: min(440px, calc(100% - 28px)); max-height: calc(100% - 30px);
+  padding: clamp(16px, 4vw, 26px); border: 1px solid #c6ded2; border-radius: 15px;
+  background: #fffef8; color: #152d27; box-shadow: 0 20px 60px #16322b48;
+}
+.selling-dialog::backdrop { background: #0d3029a8; }
+.selling-dialog h2 { font-size: clamp(1.5rem, 4vw, 2.05rem); }
+.selling-dialog textarea { min-height: 70px; }

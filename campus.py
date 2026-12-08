@@ -469,13 +469,13 @@ def apply():
                                 VALUES (?,?,'vendor',?,?)""", (email, name, vendor, password_hash))
                 db().execute("""INSERT INTO pilot_vendors
                     (vendor,location,contact,representative,hours,bank_code,bank_account,accepted_at,status)
-                    VALUES (?,?,?,?,?,?,?,?,'pending')""",
+                    VALUES (?,?,?,?,?,?,?,?,'draft')""",
                     (vendor, '', '', name, '', bank, encoded, now().isoformat()))
                 account = db().execute('SELECT * FROM accounts WHERE email=?', (email,)).fetchone()
                 g.account = account
-                audit('vendor_application', vendor, 'Account created; stand awaiting school approval')
+                audit('vendor_application', vendor, 'Account created; selling request not yet submitted')
             response = core().start_account_session(account)
-            flash('Account created. You’re signed in, and your stand is awaiting school approval.')
+            flash('Account created. You’re signed in.')
             return response
         except (ValueError, IntegrityError, PgIntegrityError) as error:
             flash(str(error) if isinstance(error, ValueError) else 'The application could not be saved.', 'error')
@@ -521,6 +521,13 @@ def vendor_portal():
                 current = db().execute('SELECT * FROM pilot_vendors WHERE vendor=?', (vendor,)).fetchone()
                 if operation == 'profile':
                     update_stand(vendor, current)
+                elif operation == 'request_selling':
+                    note = message(request.form.get('note'), 250, required=False)
+                    requested = db().execute("""UPDATE pilot_vendors SET status='pending',reason=?
+                        WHERE vendor=? AND status IN ('draft','rejected')""", (note, vendor))
+                    if not requested.rowcount:
+                        raise ValueError('A new selling request is unavailable for this stand.')
+                    audit('selling_requested', vendor, note)
                 elif operation == 'withdraw':
                     when = now()
                     if when.weekday() != 4:
@@ -564,12 +571,16 @@ def vendor_portal():
                     audit('vendor_appeal', action)
                 else:
                     abort(400)
-            flash('Stand details saved.' if operation == 'profile' else 'Submitted to the school.')
+            feedback = {'profile': 'Stand details saved.',
+                        'request_selling': 'Selling request sent. Your payment QR will unlock after school approval.'}
+            flash(feedback.get(operation, 'Submitted to the school.'))
         except (ValueError, ProviderError) as error:
             flash(str(error), 'error')
-        destination = {'profile': 'profile', 'withdraw': 'payouts', 'respond': 'cases', 'appeal': 'cases'}
+        destination = {'request_selling': 'overview', 'profile': 'profile', 'withdraw': 'payouts', 'respond': 'cases', 'appeal': 'cases'}
         return redirect(url_for('campus.vendor_portal', view=destination.get(operation, view)))
+    offer = session.pop('offer_selling_request', False) if view == 'overview' else False
     return render_template('pilot_vendor.html', profile=profile, sandbox=pilot_mode() == 'sandbox',
+        open_selling_request=offer and profile['status'] == 'draft',
         workspace='vendor', workspace_endpoint='campus.vendor_portal', views=VENDOR_VIEWS, view=view,
         sales=db().execute("""SELECT o.ref,o.item_name,o.quantity,a.* FROM payment_allocations a JOIN guest_orders o ON o.ref=a.ref
                             WHERE a.vendor=? AND o.mode=? ORDER BY earned_at DESC LIMIT 40""", (vendor, pilot_mode())).fetchall(),
@@ -893,7 +904,7 @@ def weekly_balances(vendors):
 def weekly_export():
     scope('super', 'bursar', 'approver')
     vendors = db().execute("""SELECT v.id,v.name,p.status FROM vendors v
-                            JOIN pilot_vendors p ON p.vendor=v.id WHERE p.status<>'archived' ORDER BY v.name""").fetchall()
+                            JOIN pilot_vendors p ON p.vendor=v.id WHERE p.status NOT IN ('archived','draft') ORDER BY v.name""").fetchall()
     week = weekly_balances(vendors)
     stream = io.StringIO()
     rows = csv.writer(stream)
@@ -957,7 +968,7 @@ def school():
         return redirect(url_for('campus.school', view=destination.get(operation, view)))
     sales, days, products, methods, totals = insights()
     vendors = db().execute("""SELECT v.id,v.name,v.category,p.status,p.location,p.hours,p.contact,p.representative,p.bank_code,p.accepted_at,p.reason
-                            FROM pilot_vendors p JOIN vendors v ON p.vendor=v.id WHERE p.status<>'archived' ORDER BY v.name""").fetchall()
+                            FROM pilot_vendors p JOIN vendors v ON p.vendor=v.id WHERE p.status NOT IN ('archived','draft') ORDER BY v.name""").fetchall()
     stats = db().execute('SELECT status,COUNT(*) AS count FROM guest_orders WHERE mode=? GROUP BY status', (pilot_mode(),)).fetchall()
     monthly = db().execute("""SELECT a.vendor,SUM(a.vendor_share) AS earnings FROM payment_allocations a
         JOIN guest_orders o ON o.ref=a.ref WHERE SUBSTR(a.earned_at,1,7)=? AND o.mode=? GROUP BY a.vendor""",

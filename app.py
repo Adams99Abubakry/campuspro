@@ -401,6 +401,8 @@ def start_account_session(account):
     session.clear()
     session.permanent = True
     session['account'] = account['id']
+    if account['role'] == 'vendor':
+        session['offer_selling_request'] = True
     if any(account['email'] == row[0] for row in DEMO_ACCOUNTS):
         session['demo_session_version'] = DEMO_SESSION_VERSION
     destination = {'student': 'dashboard', 'vendor': 'campus.vendor_portal', 'admin': 'campus.school'}
