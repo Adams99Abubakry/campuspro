@@ -15,7 +15,7 @@
   </div>
   <div class="receipt-ticket">
     <dl class="receipt-data">
-      <div><dt>Campus stand</dt><dd>{{ order.location }}</dd></div>
+      {% if order.location %}<div><dt>Campus stand</dt><dd>{{ order.location }}</dd></div>{% endif %}
       <div><dt>Payment</dt><dd>{{ order.item_name }}{% if order.item %} × {{ order.quantity }}{% endif %}</dd></div>
       <div><dt>Confirmed (WAT)</dt><dd>{{ order.confirmed_at[:16]|replace('T',' ') }}</dd></div>
       <div class="receipt-reference"><dt>Reference</dt><dd class="receipt-ref">{{ order.ref }}</dd></div>

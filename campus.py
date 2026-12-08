@@ -21,7 +21,7 @@ RESERVED = ('requested', 'hold', 'second approval', 'approved', 'submitting', 'p
 
 VENDOR_VIEWS = (
     ('overview', 'Overview'), ('qr', 'Payment QR'),
-    ('sales', 'Sales'), ('payouts', 'Withdrawals'), ('cases', 'Compliance'),
+    ('sales', 'Sales'), ('payouts', 'Withdrawals'), ('cases', 'Compliance'), ('profile', 'Stand details'),
 )
 SCHOOL_VIEWS = (
     ('overview', 'Overview'), ('collections', 'Collections'), ('vendors', 'Vendors'),
@@ -451,33 +451,26 @@ def apply():
         from psycopg import IntegrityError as PgIntegrityError
         try:
             name = message(request.form.get('name'), 100)
-            category = message(request.form.get('category'), 60)
-            representative = message(request.form.get('representative'), 100)
-            contact = message(request.form.get('contact'), 120)
-            location = message(request.form.get('location'), 150)
-            hours = message(request.form.get('hours'), 80, required=False)
             email = message(request.form.get('email'), 254).lower()
             password = request.form.get('password', '')
-            if '@' not in email or not 12 <= len(password) <= 128 or request.form.get('agreement') != 'yes':
-                raise ValueError('Enter a valid email, use a password of at least 12 characters, and accept the pilot policy.')
-            bank, number = request.form.get('bank_code', ''), request.form.get('bank_account', '')
-            if not bank.isascii() or not number.isascii() or not bank.isdigit() or len(bank) > 6 or not number.isdigit() or len(number) != 10:
-                raise ValueError('Enter a numeric bank code and a 10-digit account number.')
-            if pilot_mode() == 'sandbox' and number != '0000000000':
-                raise ValueError('Use the pilot account number 0000000000. Keep real bank details out of the sandbox.')
-            encoded = encrypted_account(number)
+            local, sep, domain = email.rpartition('@')
+            if not sep or not local or not domain or '@' in local or any(char.isspace() for char in email):
+                raise ValueError('Enter a valid email address.')
+            if not 12 <= len(password) <= 128:
+                raise ValueError('Use a password of at least 12 characters.')
+            bank, encoded = ('000', 'sandbox:0000000000') if pilot_mode() == 'sandbox' else ('', '')
             password_hash = generate_password_hash(password)
             with write():
                 if db().execute('SELECT 1 FROM accounts WHERE email=?', (email,)).fetchone():
                     raise ValueError('That email is already registered. Sign in or use a different address.')
                 vendor = db().execute('SELECT COALESCE(MAX(id),0)+1 AS id FROM vendors').fetchone()['id']
-                db().execute('INSERT INTO vendors VALUES (?,?,?)', (vendor, name, category))
+                db().execute('INSERT INTO vendors VALUES (?,?,?)', (vendor, name, ''))
                 db().execute("""INSERT INTO accounts(email,name,role,vendor,password_hash)
-                                VALUES (?,?,'vendor',?,?)""", (email, representative, vendor, password_hash))
+                                VALUES (?,?,'vendor',?,?)""", (email, name, vendor, password_hash))
                 db().execute("""INSERT INTO pilot_vendors
                     (vendor,location,contact,representative,hours,bank_code,bank_account,accepted_at,status)
                     VALUES (?,?,?,?,?,?,?,?,'pending')""",
-                    (vendor, location, contact, representative, hours, bank, encoded, now().isoformat()))
+                    (vendor, '', '', name, '', bank, encoded, now().isoformat()))
                 account = db().execute('SELECT * FROM accounts WHERE email=?', (email,)).fetchone()
                 g.account = account
                 audit('vendor_application', vendor, 'Account created; stand awaiting school approval')
@@ -486,7 +479,30 @@ def apply():
             return response
         except (ValueError, IntegrityError, PgIntegrityError) as error:
             flash(str(error) if isinstance(error, ValueError) else 'The application could not be saved.', 'error')
-    return render_template('pilot_apply.html', sandbox=pilot_mode() == 'sandbox')
+    return render_template('pilot_apply.html')
+
+
+def update_stand(vendor, current):
+    if not current or current['status'] == 'archived':
+        raise ValueError('Create a vendor account to add stand details.')
+    name = message(request.form.get('name'), 100, required=False) or g.account['name']
+    category = message(request.form.get('category'), 60, required=False)
+    location = message(request.form.get('location'), 150, required=False)
+    hours = message(request.form.get('hours'), 80, required=False)
+    contact = message(request.form.get('contact'), 120, required=False)
+    bank = request.form.get('bank_code', '').strip()
+    number = request.form.get('bank_account', '').strip()
+    if (bank or number) and pilot_mode() != 'sandbox':
+        if not (bank.isascii() and bank.isdigit() and len(bank) <= 6 and
+                number.isascii() and number.isdigit() and len(number) == 10):
+            raise ValueError('Enter both a numeric bank code and a 10-digit account number.')
+        state = 'pending' if current['status'] in {'approved', 'rejected'} else current['status']
+        db().execute("""UPDATE pilot_vendors SET bank_code=?,bank_account=?,bank_verified=0,status=? WHERE vendor=?""",
+                     (bank, encrypted_account(number), state, vendor))
+    db().execute('UPDATE vendors SET name=?,category=? WHERE id=?', (name, category, vendor))
+    db().execute('UPDATE pilot_vendors SET location=?,hours=?,contact=? WHERE vendor=?',
+                 (location, hours, contact, vendor))
+    audit('vendor_profile_updated', vendor)
 
 
 @campus.route('/vendor/workspace', methods=['GET', 'POST'])
@@ -503,7 +519,9 @@ def vendor_portal():
         try:
             with write():
                 current = db().execute('SELECT * FROM pilot_vendors WHERE vendor=?', (vendor,)).fetchone()
-                if operation == 'withdraw':
+                if operation == 'profile':
+                    update_stand(vendor, current)
+                elif operation == 'withdraw':
                     when = now()
                     if when.weekday() != 4:
                         raise ValueError('Withdrawal requests open on Fridays, West Africa Time.')
@@ -546,10 +564,10 @@ def vendor_portal():
                     audit('vendor_appeal', action)
                 else:
                     abort(400)
-            flash('Submitted to the school.')
+            flash('Stand details saved.' if operation == 'profile' else 'Submitted to the school.')
         except (ValueError, ProviderError) as error:
             flash(str(error), 'error')
-        destination = {'withdraw': 'payouts', 'respond': 'cases', 'appeal': 'cases'}
+        destination = {'profile': 'profile', 'withdraw': 'payouts', 'respond': 'cases', 'appeal': 'cases'}
         return redirect(url_for('campus.vendor_portal', view=destination.get(operation, view)))
     return render_template('pilot_vendor.html', profile=profile, sandbox=pilot_mode() == 'sandbox',
         workspace='vendor', workspace_endpoint='campus.vendor_portal', views=VENDOR_VIEWS, view=view,
@@ -677,6 +695,8 @@ def vendor_review(vendor, decision, reason):
         raise ValueError('This vendor application has already been resolved.')
     if decision == 'approve':
         if pilot_mode() != 'sandbox':
+            if not row['bank_code'] or not row['bank_account']:
+                raise ValueError('The vendor needs to add a beneficiary before live payment approval.')
             result = provider().beneficiary(row['bank_code'], account_number(row['bank_account']))
             if not isinstance(result, dict) or result.get('account_number') != account_number(row['bank_account']) or not result.get('account_name'):
                 raise ProviderError('The beneficiary could not be verified.')

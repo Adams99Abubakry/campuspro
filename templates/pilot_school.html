@@ -48,7 +48,7 @@
 
 {% elif view == 'vendors' %}
 <section class="pilot-card" id="approvals"><h2>Vendor onboarding</h2>
-{% for vendor in vendors %}<details><summary>{{ vendor.name }} · {{ vendor.status|title }}</summary><p>{{ vendor.category }} · {{ vendor.location }} · {{ vendor.hours }}</p><p>{{ vendor.representative }} · {{ vendor.contact }} · Bank code {{ vendor.bank_code }}</p><p>Accepted {{ vendor.accepted_at[:16]|replace('T',' ') }} WAT {{ vendor.reason }}</p>
+{% for vendor in vendors %}<details><summary>{{ vendor.name }} · {{ vendor.status|title }}</summary>{% set details = [vendor.category,vendor.location,vendor.hours]|select|list %}{% if details %}<p>{{ details|join(' · ') }}</p>{% endif %}<p>{{ vendor.representative }}{% if vendor.contact %} · {{ vendor.contact }}{% endif %}</p><p>Registered {{ vendor.accepted_at[:16]|replace('T',' ') }} WAT {{ vendor.reason }}</p>
 {% if member.role == 'super' and vendor.status in ['pending','rejected'] %}{{ reason_form('vendor',vendor.id,['approve','reject']) }}{% endif %}</details>{% else %}<p>No vendor applications yet.</p>{% endfor %}
 </section>
 {% elif view == 'weekly' %}

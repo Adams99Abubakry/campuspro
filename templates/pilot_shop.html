@@ -5,7 +5,7 @@
 <section class="pilot-card focused counter-pay">
   <p class="overline">Approved campus stand</p>
   <h1>Pay {{ shop.name }}</h1>
-  <p>{{ shop.category }} · {{ shop.location }}{% if shop.hours %} · {{ shop.hours }}{% endif %}</p>
+  {% set details = [shop.category, shop.location, shop.hours]|select|list %}{% if details %}<p>{{ details|join(' · ') }}</p>{% endif %}
   <p>Ask the vendor for the total, then enter that amount below.</p>
   <form method="post" class="stack">
     <input name="csrf" type="hidden" value="{{ session.csrf }}">

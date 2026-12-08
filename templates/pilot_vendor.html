@@ -2,7 +2,7 @@
 {% block title %}Vendor workspace · QuadTally{% endblock %}
 {% block workspace_content %}
 {% if view == 'overview' %}
-<section class="desk-hero"><p class="overline">Vendor overview</p><h1>{{ profile.name }}</h1><p>{{ profile.location or 'Campus location pending' }} · {{ (profile.status or 'pending')|title }}</p><p>{{ profile.reason or 'Share your stand QR, track confirmed payments and request withdrawals on Fridays.' }}</p></section>
+<section class="desk-hero"><p class="overline">Vendor overview</p><h1>{{ profile.name }}</h1><p>{{ (profile.status or 'pending')|title }}{% if profile.location %} · {{ profile.location }}{% endif %}</p><p>{{ profile.reason or 'Share your stand QR, track confirmed payments and request withdrawals on Fridays.' }}</p></section>
 <div class="desk-metrics">
 {{ metric('Eligible balance', eligible|money, 'Available for Friday withdrawal') }}
 {{ metric('Current school rate', rate|percent, 'Applied to new counter earnings at withdrawal') }}
@@ -43,6 +43,25 @@
 {% else %}<tr><td colspan="7">No withdrawal requests yet.</td></tr>{% endfor %}</tbody></table></div>
 </section>
 
+{% elif view == 'profile' %}
+<section class="pilot-card"><h2>Optional stand details</h2>
+<p>Add business information whenever you’re ready.</p>
+{% if profile.status == 'archived' or not profile.status %}
+<a class="button" href="{{ url_for('campus.apply') }}">Create vendor account</a>
+{% else %}
+<form method="post" class="field-grid"><input name="csrf" type="hidden" value="{{ session.csrf }}"><input name="operation" type="hidden" value="profile">
+<label>Stand or business name<input name="name" maxlength="100" value="{{ profile.name }}"></label>
+<label>Category<input name="category" maxlength="60" value="{{ profile.category }}"></label>
+<label>Campus location<input name="location" maxlength="150" value="{{ profile.location }}"></label>
+<label>Opening hours<input name="hours" maxlength="80" value="{{ profile.hours }}"></label>
+<label>Business contact<input name="contact" maxlength="120" value="{{ profile.contact }}"></label>
+{% if not sandbox %}
+<label>Bank code<input name="bank_code" inputmode="numeric" pattern="[0-9]{1,6}"></label>
+<label>Bank account number<input name="bank_account" inputmode="numeric" pattern="[0-9]{10}"></label>
+<p class="full">Live payouts need a school-approved bank account. Leave these fields blank to keep your existing beneficiary.</p>
+{% endif %}
+<div><button>Save stand details</button></div></form>
+{% endif %}</section>
 {% elif view == 'cases' %}
 <section id="cases" class="pilot-card"><h2>Complaints and decisions</h2>
 {% for case in cases %}<details><summary>{{ case.kind }} · {{ case.status|title }}</summary><p>{{ case.description }}</p>{% if case.response %}<p>Your response · {{ case.response }}</p>{% endif %}{% if case.decision %}<p>School decision · {{ case.decision }}</p>{% endif %}

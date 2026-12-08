@@ -13,7 +13,7 @@ flask --app app demo-accounts
 gunicorn --bind 127.0.0.1:3000 app:app
 ```
 
-Open http://127.0.0.1:3000. Use **Create vendor account** to register a stand and sign in immediately. No email verification is required. A school administrator must approve the stand from the school workspace. The vendor can then open **Payment QR**, display or download the platform-generated code, and share their payment page. Students enter the price quoted at the stand, review the amount, confirm the simulation, and receive a printable receipt.
+Open http://127.0.0.1:3000. Use **Create vendor account** with a name, email and password to sign in immediately. Vendors can add optional information under **Stand details**. A school administrator must approve the stand from the school workspace. The vendor can then open **Payment QR**, display or download the platform-generated code, and share their payment page. Students enter the price quoted at the stand, review the amount, confirm the simulation, and receive a printable receipt.
 
 Counter payments credit the gross amount to the vendor's wallet. The school sets its rate in **Weekly balances** and can export each week's vendor totals. Friday withdrawal requests reserve the gross amount and record the rate, school deduction and net payout. Earlier catalogue-era earnings that already had a school allocation are not charged again. Approval does not release the payout; payout initiation is also restricted to Fridays in West Africa Time.
 
