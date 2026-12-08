@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS order_transfer_accounts (
 CREATE TABLE IF NOT EXISTS student_checkout_links (
     ref TEXT PRIMARY KEY REFERENCES guest_orders(ref), account INTEGER NOT NULL REFERENCES accounts(id)
 );
+CREATE TABLE IF NOT EXISTS stand_ratings (
+    ref TEXT PRIMARY KEY REFERENCES guest_orders(ref),
+    guest_token TEXT, stars INTEGER CHECK(stars BETWEEN 1 AND 5), rated_at TEXT
+);
 CREATE TABLE IF NOT EXISTS sandbox_transfers (
     ref TEXT PRIMARY KEY REFERENCES guest_orders(ref), payer_name TEXT NOT NULL,
     account_number TEXT NOT NULL, amount BIGINT NOT NULL, currency TEXT NOT NULL,

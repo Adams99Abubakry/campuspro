@@ -26,6 +26,27 @@
     {% for adjustment in reversals %}<p>{{ adjustment.kind|title }} recorded · {{ adjustment.amount|money }} · {{ adjustment.created_at[:16]|replace('T',' ') }} WAT.</p>{% endfor %}
   </div>
 </article>
+{% if rating_allowed %}
+<section id="stand-rating" class="pilot-card receipt-rating">
+  <h2>Rate this stand</h2>
+  {% if rating and rating.stars %}
+  <p role="status">You rated {{ order.vendor_name }} <strong>{{ rating.stars }} out of 5 stars</strong>.</p>
+  {% else %}
+  <form class="stack" method="post" action="{{ url_for('campus.rate_stand',ref=order.ref) }}">
+    <input name="csrf" type="hidden" value="{{ session.csrf }}">
+    <fieldset>
+      <legend>Choose 1 to 5 stars</legend>
+      <div class="rating-options">
+        {% for stars in range(1,6) %}
+        <label><input type="radio" name="stars" value="{{ stars }}" aria-label="{{ stars }} {{ 'star' if stars == 1 else 'stars' }}" required><span aria-hidden="true">★</span></label>
+        {% endfor %}
+      </div>
+    </fieldset>
+    <button>Save rating</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
 <div class="pilot-actions receipt-actions"><button type="button" class="receipt-print">Print or save as PDF</button><a href="{{ url_for('campus.complain',vendor=order.vendor,ref=order.ref) }}">Report a problem</a><a href="{{ url_for('campus.directory') }}">Back to campus stands</a></div>
 <script src="{{ url_for('static',filename='print-receipt.js') }}" defer></script>
 {% else %}

@@ -231,16 +231,40 @@ def payout_split(gross, legacy_balance, rate):
 
 
 
-def public_vendors():
-    return db().execute("""SELECT v.id,v.name,v.category,p.location,p.hours FROM vendors v
-                         JOIN pilot_vendors p ON p.vendor=v.id WHERE p.status='approved'
-                         AND (? <> 'flutterwave' OR (p.bank_verified=1 AND SUBSTR(p.bank_account,1,8)<>'sandbox:'))
-                         ORDER BY v.name""", (pilot_mode(),)).fetchall()
+def public_vendors(query='', sort='name'):
+    stands = db().execute("""
+        SELECT v.id,v.name,v.category,p.location,p.hours,
+               aggregate.average AS rating, COALESCE(aggregate.total,0) AS rating_count
+        FROM vendors v JOIN pilot_vendors p ON p.vendor=v.id
+        LEFT JOIN (
+            SELECT o.vendor,AVG(r.stars) AS average,COUNT(r.stars) AS total
+            FROM stand_ratings r JOIN guest_orders o ON o.ref=r.ref
+            WHERE o.status='confirmed' AND o.mode=? AND r.stars IS NOT NULL GROUP BY o.vendor
+        ) aggregate ON aggregate.vendor=v.id
+        WHERE p.status='approved'
+          AND (? <> 'flutterwave' OR (p.bank_verified=1 AND SUBSTR(p.bank_account,1,8)<>'sandbox:'))
+        ORDER BY LOWER(v.name), v.id
+        """, (pilot_mode(), pilot_mode())).fetchall()
+    terms = query.casefold().split()
+    if terms:
+        stands = [stand for stand in stands if all(
+            word in ' '.join((stand['name'], stand['category'], stand['location'])).casefold() for word in terms
+        )]
+    if sort == 'rating':
+        stands.sort(key=lambda stand: (-(stand['rating'] or 0), -stand['rating_count'], stand['name'].casefold()))
+    return stands
+
+
+def stand_search():
+    return request.args.get('q', '').strip()[:100], 'rating' if request.args.get('sort') == 'rating' else 'name'
 
 
 @campus.get('/shop')
 def directory():
-    return render_template('pilot_shop.html', shops=public_vendors(), sandbox=pilot_mode() == 'sandbox')
+    query, sort = stand_search()
+    return render_template('pilot_shop.html', shops=public_vendors(query, sort), query=query, sort=sort,
+                           sandbox=pilot_mode() == 'sandbox')
+
 
 @campus.route('/shop/<int:vendor>', methods=['GET', 'POST'])
 def shop(vendor):
@@ -263,13 +287,21 @@ def shop(vendor):
                     (ref,vendor,item,revision,item_name,unit_price,quantity,amount,currency,mode,status,created_at,expires_at)
                     VALUES (?,?,NULL,'counter','Counter payment',?,1,?,'NGN',?,'pending',?,?) ON CONFLICT DO NOTHING""",
                     (ref, vendor, price, price, pilot_mode(), stamp.isoformat(), (stamp + timedelta(minutes=15)).isoformat()))
+                db().execute('INSERT INTO stand_ratings(ref,guest_token) VALUES (?,?) ON CONFLICT DO NOTHING',
+                             (ref, rating_token(ref)))
                 if g.account and g.account['role'] == 'student':
                     db().execute('INSERT INTO student_checkout_links VALUES (?,?) ON CONFLICT DO NOTHING',
                                  (ref, g.account['id']))
             return redirect(url_for('campus.checkout', ref=ref))
         except ValueError as error:
             flash(str(error), 'error')
-    return render_template('pilot_shop.html', shop=shop, quote_nonce=secrets.token_hex(16), sandbox=pilot_mode() == 'sandbox')
+    summary = db().execute("""
+        SELECT AVG(r.stars) AS rating,COUNT(r.stars) AS rating_count
+        FROM stand_ratings r JOIN guest_orders o ON o.ref=r.ref
+        WHERE o.vendor=? AND o.mode=? AND o.status='confirmed'
+        """, (vendor, pilot_mode())).fetchone()
+    return render_template('pilot_shop.html', shop=dict(shop) | dict(summary), quote_nonce=secrets.token_hex(16),
+                           sandbox=pilot_mode() == 'sandbox')
 
 
 def order_for(ref):
@@ -295,6 +327,37 @@ def credit_payment(order, provider_id, method, fees, net):
     db().execute('INSERT INTO payment_allocations VALUES (?,?,?,?,?,?,?,?)',
                  (order['ref'], order['vendor'], order['amount'], vendor, school, fees, net, stamp))
     audit('payment_confirmed', order['ref'], method)
+
+
+def rating_token(ref):
+    return hmac.digest(core().app.secret_key.encode(), f"stand-rating:{ref}:{session['csrf']}".encode(), 'sha256').hex()
+
+
+def can_rate(ref, rating):
+    if rating and rating['guest_token'] and hmac.compare_digest(rating['guest_token'], rating_token(ref)):
+        return True
+    return bool(g.account and g.account['role'] == 'student' and db().execute(
+        'SELECT 1 FROM student_checkout_links WHERE ref=? AND account=?', (ref, g.account['id'])
+    ).fetchone())
+
+
+@campus.post('/checkout/<ref>/rating')
+def rate_stand(ref):
+    order = order_for(ref)
+    if order['status'] != 'confirmed' or order['mode'] != pilot_mode():
+        abort(403)
+    stars = request.form.get('stars', type=int)
+    if stars not in {1, 2, 3, 4, 5}:
+        flash('Select a rating from one to five stars.', 'error')
+        return redirect(url_for('campus.checkout', ref=ref, _anchor='stand-rating'))
+    with write():
+        current = db().execute('SELECT * FROM stand_ratings WHERE ref=?', (ref,)).fetchone()
+        if not can_rate(ref, current):
+            abort(403)
+        db().execute("""INSERT INTO stand_ratings(ref,stars,rated_at) VALUES (?,?,?)
+            ON CONFLICT (ref) DO UPDATE SET stars=excluded.stars,rated_at=excluded.rated_at
+            WHERE stand_ratings.stars IS NULL""", (ref, stars, now().isoformat()))
+    return redirect(url_for('campus.checkout', ref=ref, _anchor='stand-rating'))
 
 
 def checkout_transfer(ref):
@@ -353,7 +416,13 @@ def checkout(ref):
         transfer = checkout_transfer(ref)
         sandbox_transfer = db().execute('SELECT payer_name FROM sandbox_transfers WHERE ref=?', (ref,)).fetchone()
         transfer_expired = bool(transfer and now() >= datetime.fromisoformat(transfer['expires_at']))
+        rating = None
+        rating_allowed = False
+        if order['status'] == 'confirmed' and order['mode'] == pilot_mode():
+            rating = db().execute('SELECT * FROM stand_ratings WHERE ref=?', (ref,)).fetchone()
+            rating_allowed = can_rate(ref, rating)
         return render_template('pilot_checkout.html', order=order, expired=expired, reversals=reversals,
+                               rating_allowed=rating_allowed, rating=rating,
                                transfer=transfer, transfer_expired=transfer_expired, sandbox_transfer=sandbox_transfer,
                                sandbox_bank=SANDBOX_BANK, sandbox_account=SANDBOX_ACCOUNT,
                                sandbox_account_name=SANDBOX_ACCOUNT_NAME)

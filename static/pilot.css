@@ -262,3 +262,22 @@
 @media (prefers-reduced-motion: reduce) {
   .payment-toast { transition: none; }
 }
+
+.stand-search .pilot-actions { margin: 0; }
+.stand-rating-summary { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; margin: 8px 0 13px; }
+.rating-star { color: #8e5209; font-size: 1.18rem; }
+.rating-count { color: var(--ink-muted); }
+.receipt-rating { max-width: 530px; margin: 14px auto 0; }
+.receipt-rating fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.receipt-rating legend { padding: 0; font-size: .88rem; }
+.rating-options { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 6px; }
+.rating-options label {
+  position: relative; display: grid; place-items: center; width: 43px; height: 43px;
+  border: 1px solid #cbd8ca; border-radius: 9px; cursor: pointer;
+}
+.rating-options input { position: absolute; inset: 0; opacity: 0; margin: 0; min-height: 0; cursor: pointer; }
+.rating-options span { color: #687968; font-size: 1.5rem; pointer-events: none; }
+.rating-options label:has(input:checked), .rating-options label:has(~ label input:checked) { background: #fff0d2; border-color: #d89f48; }
+.rating-options label:has(input:checked) span, .rating-options label:has(~ label input:checked) span { color: #8e5209; }
+.rating-options label:focus-within { outline: 2px solid #17604d; outline-offset: 2px; }
+@media print { .receipt-rating { display: none !important; } }

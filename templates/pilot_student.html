@@ -1,4 +1,5 @@
 {% extends 'workspace_base.html' %}
+{% from 'stand_search.html' import search_form, stand_cards %}
 {% block title %}Student workspace · QuadTally{% endblock %}
 {% block workspace_content %}
 {% if view == 'overview' %}
@@ -17,8 +18,8 @@
 <section class="desk-heading"><p class="overline">Student workspace</p><h1>{{ dict(views)[view] }}</h1></section>
 {% endif %}
 {% if view == 'vendors' %}
-<div class="shop-grid">{% for vendor in vendors %}<article class="pilot-card"><p class="overline">{{ vendor.category }}</p><h2>{{ vendor.name }}</h2><p>{{ vendor.location }}</p><a class="button" href="{{ url_for('campus.shop',vendor=vendor.id) }}">Open payment page →</a></article>
-{% else %}<p class="pilot-card">No approved vendors yet. Check back after the school approves a campus stand.</p>{% endfor %}</div>
+{{ search_form('dashboard', query, sort, 'vendors') }}
+{{ stand_cards(vendors, query) }}
 {% elif view == 'receipts' %}
 <section class="pilot-card"><h2>Recent checkouts</h2><p>Guest purchases are available from the receipt link you saved. Checkouts started while signed in appear here.</p>
 {% for item in checkouts %}<article class="desk-row"><span><strong>{{ item.name }} · {{ item.item_name }}</strong><small>{{ item.status|title }} · {{ item.amount|money }}</small></span><a href="{{ url_for('campus.checkout',ref=item.ref) }}">{{ 'View receipt' if item.status == 'confirmed' else 'Open checkout' }}</a></article>

@@ -1,0 +1,34 @@
+{% macro rating_summary(stand) %}
+  <p class="stand-rating-summary">
+    {% if stand.rating_count %}
+      <span class="rating-star" aria-hidden="true">★</span>
+      <strong>{{ '%.1f'|format(stand.rating) }}</strong> out of 5
+      <span class="rating-count">({{ stand.rating_count }} {{ 'rating' if stand.rating_count == 1 else 'ratings' }})</span>
+    {% else %}<span>No ratings yet</span>{% endif %}
+  </p>
+{% endmacro %}
+
+{% macro search_form(endpoint, query, sort, view='') %}
+<form class="pilot-card field-grid stand-search" method="get" action="{{ url_for(endpoint) }}" role="search" aria-label="Search campus stands">
+  {% if view %}<input name="view" type="hidden" value="{{ view }}">{% endif %}
+  <label>Search campus stands<input type="search" name="q" maxlength="100" placeholder="Name, category or location" value="{{ query }}"></label>
+  <label>Sort by<select name="sort"><option value="name">Stand name</option><option value="rating" {% if sort == 'rating' %}selected{% endif %}>Highest rated</option></select></label>
+  <div class="pilot-actions"><button>Search</button>{% if query or sort == 'rating' %}<a href="{{ url_for(endpoint,view=view) if view else url_for(endpoint) }}">Clear</a>{% endif %}</div>
+</form>
+{% endmacro %}
+
+{% macro stand_cards(stands, query='') %}
+<div class="shop-grid">
+{% for stand in stands %}
+<article class="pilot-card">
+  {% if stand.category %}<p class="overline">{{ stand.category }}</p>{% endif %}
+  <h2>{{ stand.name }}</h2>
+  {% if stand.location %}<p>{{ stand.location }}</p>{% endif %}
+  {{ rating_summary(stand) }}
+  <a class="button" href="{{ url_for('campus.shop',vendor=stand.id) }}">Open payment page</a>
+</article>
+{% else %}
+<p class="pilot-card">{{ 'No stands match your search.' if query else 'No stands have been approved yet.' }}</p>
+{% endfor %}
+</div>
+{% endmacro %}
